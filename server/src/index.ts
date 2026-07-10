@@ -61,6 +61,10 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
     resetToLobby(room);
     return broadcastState(room);
   }
+  if (msg.type === 'close_room') {
+    if (!player.isHost) return;
+    return closeRoom(room);
+  }
   if (msg.type === 'kick_player') {
     if (!player.isHost) return;
     const target = room.players.get(msg.playerId);
@@ -272,6 +276,22 @@ function resetToLobby(room: Room): void {
     p.lastQuestionText = '';
     p.waitingForNextRound = false;
   }
+}
+
+function closeRoom(room: Room): void {
+  for (const player of room.players.values()) {
+    const socket = player.socket;
+    if (socket?.readyState === WebSocket.OPEN) {
+      send(socket, {
+        type: 'kicked',
+        message: 'The host started over. The room has been closed.'
+      });
+      socketPlayer.delete(socket);
+    }
+    player.connected = false;
+    player.socket = null;
+  }
+  rooms.delete(room.code);
 }
 
 function createQuestion(room: Room, player: Player): Question {

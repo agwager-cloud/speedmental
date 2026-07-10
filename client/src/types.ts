@@ -55,6 +55,7 @@ export type ClientMessage =
   | { type: 'next_round' }
   | { type: 'play_again' }
   | { type: 'return_lobby' }
+  | { type: 'close_room' }
   | { type: 'attempt'; input: string }
   | { type: 'kick_player'; playerId: string }
   | { type: 'request_state' };

@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { net } from '../net/NetClient';
 import { addButton, addPanel, COLORS } from '../ui/theme';
+import { blurNativeTextEntry } from '../ui/domInputGuard';
 
 export class StartScene extends BaseScene {
   private nameInput?: HTMLInputElement;
@@ -11,6 +12,10 @@ export class StartScene extends BaseScene {
   private resizeObserver?: ResizeObserver;
   private resizeHandler?: () => void;
   private visualViewportHandler?: () => void;
+  private roomSanitiseHandler?: () => void;
+  private keyboardSettleHandler?: () => void;
+  private positionFrame = 0;
+  private settleTimers: number[] = [];
 
   constructor() { super('StartScene'); }
 
@@ -45,7 +50,10 @@ export class StartScene extends BaseScene {
 
     const onConnection = (connected: boolean) => this.statusText?.setText(connected ? 'Connected — ready to play!' : 'Reconnecting to the server…');
     const onWelcome = () => this.statusText?.setText('Room joined — loading the current scene…');
-    const onError = (message: string) => this.showToast(message, COLORS.red, 2400);
+    const onError = (message: string) => {
+      this.setInputsEnabled(true);
+      this.showToast(message, COLORS.red, 2400);
+    };
     const onState = (state: import('../types').RoomSnapshot) => { if (net.playerId) this.routeForPhase(state); };
     net.on('connection', onConnection);
     net.on('welcome', onWelcome);
@@ -91,9 +99,10 @@ export class StartScene extends BaseScene {
     room.pattern = '[0-9]*';
     room.autocomplete = 'off';
     room.setAttribute('aria-label', '5-digit room code');
-    room.addEventListener('input', () => {
+    this.roomSanitiseHandler = () => {
       room.value = room.value.replace(/\D/g, '').slice(0, 5);
-    });
+    };
+    room.addEventListener('input', this.roomSanitiseHandler);
 
     overlay.append(name, room);
     // Keep the native inputs in the same layout coordinate system as the
@@ -108,7 +117,8 @@ export class StartScene extends BaseScene {
     this.roomInput = room;
 
     const reposition = () => {
-      window.requestAnimationFrame(() => this.positionResponsiveInputs());
+      window.cancelAnimationFrame(this.positionFrame);
+      this.positionFrame = window.requestAnimationFrame(() => this.positionResponsiveInputs());
     };
     this.resizeHandler = reposition;
 
@@ -125,15 +135,17 @@ export class StartScene extends BaseScene {
     // Safari completes some keyboard and focus layout changes over several
     // frames. Recheck after focus/blur so the inputs remain locked to the
     // artwork rather than retaining a temporary keyboard-pan position.
-    const settleAfterKeyboardChange = () => {
+    this.keyboardSettleHandler = () => {
+      this.settleTimers.forEach((timer) => window.clearTimeout(timer));
+      this.settleTimers = [];
       reposition();
-      window.setTimeout(reposition, 80);
-      window.setTimeout(reposition, 280);
+      this.settleTimers.push(window.setTimeout(reposition, 80));
+      this.settleTimers.push(window.setTimeout(reposition, 280));
     };
-    name.addEventListener('focus', settleAfterKeyboardChange);
-    room.addEventListener('focus', settleAfterKeyboardChange);
-    name.addEventListener('blur', settleAfterKeyboardChange);
-    room.addEventListener('blur', settleAfterKeyboardChange);
+    name.addEventListener('focus', this.keyboardSettleHandler);
+    room.addEventListener('focus', this.keyboardSettleHandler);
+    name.addEventListener('blur', this.keyboardSettleHandler);
+    room.addEventListener('blur', this.keyboardSettleHandler);
 
     if ('ResizeObserver' in window) {
       this.resizeObserver = new ResizeObserver(reposition);
@@ -185,6 +197,34 @@ export class StartScene extends BaseScene {
   }
 
   private destroyResponsiveInputs(): void {
+    // Blur before removal. iPadOS can keep a detached input as its keyboard
+    // target if the element is removed while still focused in fullscreen.
+    this.nameInput?.blur();
+    this.roomInput?.blur();
+    blurNativeTextEntry();
+
+    if (this.nameInput && this.keyboardSettleHandler) {
+      this.nameInput.removeEventListener('focus', this.keyboardSettleHandler);
+      this.nameInput.removeEventListener('blur', this.keyboardSettleHandler);
+    }
+    if (this.roomInput && this.keyboardSettleHandler) {
+      this.roomInput.removeEventListener('focus', this.keyboardSettleHandler);
+      this.roomInput.removeEventListener('blur', this.keyboardSettleHandler);
+    }
+    if (this.roomInput && this.roomSanitiseHandler) {
+      this.roomInput.removeEventListener('input', this.roomSanitiseHandler);
+    }
+
+    this.nameInput && (this.nameInput.readOnly = true);
+    this.roomInput && (this.roomInput.readOnly = true);
+    this.nameInput && (this.nameInput.disabled = true);
+    this.roomInput && (this.roomInput.disabled = true);
+
+    window.cancelAnimationFrame(this.positionFrame);
+    this.positionFrame = 0;
+    this.settleTimers.forEach((timer) => window.clearTimeout(timer));
+    this.settleTimers = [];
+
     if (this.resizeHandler) {
       window.removeEventListener('resize', this.resizeHandler);
       window.removeEventListener('orientationchange', this.resizeHandler);
@@ -198,6 +238,8 @@ export class StartScene extends BaseScene {
     this.resizeObserver = undefined;
     this.resizeHandler = undefined;
     this.visualViewportHandler = undefined;
+    this.roomSanitiseHandler = undefined;
+    this.keyboardSettleHandler = undefined;
     this.inputOverlay?.remove();
     this.inputOverlay = undefined;
     this.nameInput = undefined;
@@ -208,12 +250,29 @@ export class StartScene extends BaseScene {
     return (this.nameInput?.value ?? '').trim();
   }
 
+  private setInputsEnabled(enabled: boolean): void {
+    for (const input of [this.nameInput, this.roomInput]) {
+      if (!input) continue;
+      input.disabled = !enabled;
+      input.readOnly = !enabled;
+      input.tabIndex = enabled ? 0 : -1;
+    }
+  }
+
+  private prepareForRoomRequest(): void {
+    this.nameInput?.blur();
+    this.roomInput?.blur();
+    blurNativeTextEntry();
+    this.setInputsEnabled(false);
+  }
+
   private hostGame(): void {
     const name = this.getName();
     if (name.length < 2) {
       this.showToast('Please enter a name with at least 2 characters.', COLORS.red);
       return;
     }
+    this.prepareForRoomRequest();
     net.hostRoom(name);
     this.statusText?.setText('Creating your classroom room…');
   }
@@ -229,6 +288,7 @@ export class StartScene extends BaseScene {
       this.showToast('Room codes must contain exactly 5 digits.', COLORS.red);
       return;
     }
+    this.prepareForRoomRequest();
     net.joinRoom(name, code);
     this.statusText?.setText('Joining the room…');
   }

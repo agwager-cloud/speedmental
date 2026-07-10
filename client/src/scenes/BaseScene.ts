@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { net } from '../net/NetClient';
 import type { RoomSnapshot } from '../types';
 import { addButton, addPanel, COLORS, fitText, PLAYER_COLORS } from '../ui/theme';
+import { removeStaleSpeedMentalInputs } from '../ui/domInputGuard';
 
 export abstract class BaseScene extends Phaser.Scene {
   private static backgroundMusic?: Phaser.Sound.BaseSound;
@@ -9,6 +10,7 @@ export abstract class BaseScene extends Phaser.Scene {
   protected snapshot: RoomSnapshot | null = null;
   private topBar?: Phaser.GameObjects.Container;
   private manageOverlay?: Phaser.GameObjects.Container;
+  private startOverOverlay?: Phaser.GameObjects.Container;
   private toast?: Phaser.GameObjects.Container;
   private muted = localStorage.getItem('speedmental_muted') === '1';
 
@@ -22,6 +24,11 @@ export abstract class BaseScene extends Phaser.Scene {
   }
 
   protected bindNetwork(): void {
+    // Every scene that uses bindNetwork is a canvas-only scene. Remove any
+    // Start-scene native input that survived an interrupted transition and
+    // make the canvas the active element before accepting gameplay taps.
+    removeStaleSpeedMentalInputs();
+
     this.snapshot = net.snapshot;
     const onState = (state: RoomSnapshot) => {
       this.snapshot = state;
@@ -54,7 +61,10 @@ export abstract class BaseScene extends Phaser.Scene {
         : state.phase === 'roundResults'
           ? 'RoundResultsScene'
           : 'FinalResultsScene';
-    if (current !== desired) this.scene.start(desired);
+    if (current !== desired) {
+      removeStaleSpeedMentalInputs();
+      this.scene.start(desired);
+    }
   }
 
   protected drawArcadeBackground(title?: string): void {
@@ -100,6 +110,8 @@ export abstract class BaseScene extends Phaser.Scene {
     }, 0x23499c, 17);
     items.push(sound);
     if (net.isHost && net.playerId) {
+      const startOver = addButton(this, 802, 38, 190, 46, '↻ START OVER', () => this.toggleStartOverOverlay(), COLORS.orange, 15);
+      items.push(startOver);
       const manage = addButton(this, 1007, 38, 190, 46, '👥 MANAGE', () => this.toggleManageOverlay(), COLORS.purple, 17);
       items.push(manage);
     }
@@ -194,6 +206,41 @@ export abstract class BaseScene extends Phaser.Scene {
       }
     });
     this.manageOverlay = this.add.container(0, 0, children).setDepth(2000);
+  }
+
+  private toggleStartOverOverlay(): void {
+    if (this.startOverOverlay) {
+      this.startOverOverlay.destroy(true);
+      this.startOverOverlay = undefined;
+      return;
+    }
+
+    if (!net.isHost || !net.playerId) return;
+    if (this.manageOverlay) {
+      this.manageOverlay.destroy(true);
+      this.manageOverlay = undefined;
+    }
+
+    const blocker = this.add.rectangle(640, 360, 1280, 720, 0x000000, 0.76).setInteractive();
+    const panel = addPanel(this, 640, 360, 700, 330, 0.99);
+    const title = this.add.text(640, 258, 'START OVER?', {
+      fontFamily: 'Arial Black', fontSize: '38px', color: '#ffffff',
+      stroke: '#071943', strokeThickness: 7
+    }).setOrigin(0.5);
+    const message = this.add.text(640, 335,
+      'This closes the current room for everyone and returns every device to the Start screen.\nUse this when you want a completely new room code and game.', {
+        fontFamily: 'Arial', fontSize: '22px', color: '#dcecff', align: 'center',
+        lineSpacing: 8, wordWrap: { width: 600 }
+      }).setOrigin(0.5);
+    const cancel = addButton(this, 500, 455, 220, 58, 'CANCEL', () => this.toggleStartOverOverlay(), COLORS.blue, 20);
+    const confirm = addButton(this, 780, 455, 250, 58, 'CLOSE ROOM', () => {
+      confirm.disableInteractive();
+      const label = confirm.getData('labelText') as Phaser.GameObjects.Text | undefined;
+      label?.setText('CLOSING…');
+      net.send({ type: 'close_room' });
+    }, COLORS.red, 20);
+
+    this.startOverOverlay = this.add.container(0, 0, [blocker, panel, title, message, cancel, confirm]).setDepth(2100);
   }
 
   protected showToast(message: string, color = COLORS.blue, duration = 1800): void {

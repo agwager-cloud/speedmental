@@ -6,17 +6,232 @@
     <meta name="theme-color" content="#081b57" />
     <title>Speed Mental</title>
     <style>
-      html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #06133d; font-family: Arial, Helvetica, sans-serif; touch-action: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-      #game { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
-      canvas { display: block; }
-      #rotate-hint { display: none; position: fixed; inset: 0; z-index: 9999; background: radial-gradient(circle at top, #1a4fcf, #07143d 70%); color: white; align-items: center; justify-content: center; text-align: center; padding: 28px; box-sizing: border-box; font-size: 24px; font-weight: 800; }
-      #rotate-hint span { display: block; font-size: 64px; margin-bottom: 18px; }
-      .sm-input-overlay { position: absolute; z-index: 1000; pointer-events: none; overflow: visible; contain: layout style; }
-      .sm-input { position: absolute; width: 330px; height: 48px; border-radius: 14px; border: 3px solid rgba(255,255,255,.85); background: rgba(5,18,57,.88); color: white; padding: 0 16px; box-sizing: border-box; font-family: 'Arial Black', 'Helvetica Neue', Arial, Helvetica, sans-serif; font-size: 22px; font-weight: 900; font-style: normal; line-height: 42px; letter-spacing: .1px; text-align: center; outline: none; appearance: none; -webkit-appearance: none; -webkit-font-smoothing: antialiased; font-synthesis: weight; caret-color: #ffd84d; box-shadow: 0 8px 24px rgba(0,0,0,.35); transform: translate(-50%, -50%) scale(var(--sm-scale, 1)); transform-origin: center center; pointer-events: auto; touch-action: manipulation; user-select: text; -webkit-user-select: text; }
-      .sm-input:focus { border-color: #ffd84d; box-shadow: 0 0 0 4px rgba(255,216,77,.22), 0 8px 24px rgba(0,0,0,.35); }
+      :root {
+        width: 100%;
+        height: 100%;
+        background: #06133d;
+        color-scheme: dark;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        min-width: 100%;
+        min-height: 100%;
+        overflow: hidden;
+        background: #06133d;
+        font-family: Arial, Helvetica, sans-serif;
+        touch-action: none;
+        overscroll-behavior: none;
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
+      }
+
+      body {
+        position: fixed;
+        inset: 0;
+      }
+
+      /*
+       * Use the actual browser / fullscreen viewport instead of relying on the
+       * original itch.io embed dimensions. CSS grid performs the centring, so
+       * stale Phaser margins cannot leave the canvas shifted to one side.
+       */
+      #game {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        background: #06133d;
+        isolation: isolate;
+      }
+
+      @supports (height: 100dvh) {
+        #game { height: 100dvh; }
+      }
+
+      #game > canvas {
+        display: block !important;
+        margin: 0 !important;
+        align-self: center;
+        justify-self: center;
+        max-width: 100%;
+        max-height: 100%;
+      }
+
+      #rotate-hint {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        background: radial-gradient(circle at top, #1a4fcf, #07143d 70%);
+        color: white;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 28px;
+        box-sizing: border-box;
+        font-size: 24px;
+        font-weight: 800;
+      }
+
+      #rotate-hint span {
+        display: block;
+        font-size: 64px;
+        margin-bottom: 18px;
+      }
+
+      .sm-input-overlay {
+        position: absolute;
+        z-index: 1000;
+        pointer-events: none;
+        overflow: visible;
+        contain: layout style;
+      }
+
+      .sm-input {
+        position: absolute;
+        width: 330px;
+        height: 48px;
+        border-radius: 14px;
+        border: 3px solid rgba(255,255,255,.85);
+        background: rgba(5,18,57,.88);
+        color: white;
+        padding: 0 16px;
+        box-sizing: border-box;
+        font-family: 'Arial Black', 'Helvetica Neue', Arial, Helvetica, sans-serif;
+        font-size: 22px;
+        font-weight: 900;
+        font-style: normal;
+        line-height: 42px;
+        letter-spacing: .1px;
+        text-align: center;
+        outline: none;
+        appearance: none;
+        -webkit-appearance: none;
+        -webkit-font-smoothing: antialiased;
+        font-synthesis: weight;
+        caret-color: #ffd84d;
+        box-shadow: 0 8px 24px rgba(0,0,0,.35);
+        transform: translate(-50%, -50%) scale(var(--sm-scale, 1));
+        transform-origin: center center;
+        pointer-events: auto;
+        touch-action: manipulation;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+
+      .sm-input:focus {
+        border-color: #ffd84d;
+        box-shadow: 0 0 0 4px rgba(255,216,77,.22), 0 8px 24px rgba(0,0,0,.35);
+      }
+
       .sm-input::placeholder { color: rgba(255,255,255,.64); }
+
+      #ipad-safe-launch {
+        position: fixed;
+        inset: 0;
+        z-index: 20000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+        background:
+          radial-gradient(circle at 18% 18%, rgba(59, 213, 255, .34), transparent 32%),
+          radial-gradient(circle at 82% 82%, rgba(142, 76, 255, .34), transparent 34%),
+          #06133d;
+        font-family: 'Arial Black', 'Trebuchet MS', Arial, sans-serif;
+        text-align: center;
+        touch-action: manipulation;
+      }
+
+      .ipad-safe-card {
+        width: min(760px, 92vw);
+        box-sizing: border-box;
+        padding: 30px 38px 26px;
+        border: 4px solid #43dfff;
+        border-radius: 26px;
+        background: rgba(7, 24, 74, .97);
+        box-shadow: 0 24px 80px rgba(0, 0, 0, .48), 0 0 36px rgba(67, 223, 255, .24);
+      }
+
+      .ipad-safe-icon {
+        width: 74px;
+        height: 74px;
+        margin: 0 auto 12px;
+        border-radius: 22px;
+        display: grid;
+        place-items: center;
+        background: linear-gradient(135deg, #2cd9ff, #7657ff);
+        color: white;
+        font-size: 48px;
+        line-height: 1;
+        box-shadow: 0 10px 28px rgba(44, 217, 255, .28);
+      }
+
+      .ipad-safe-card h1 {
+        margin: 0 0 10px;
+        color: #ffffff;
+        font-size: clamp(28px, 5vw, 46px);
+        letter-spacing: .5px;
+        text-shadow: 0 4px 0 #162b72;
+      }
+
+      .ipad-safe-card p {
+        margin: 0 auto 22px;
+        max-width: 650px;
+        color: #dcecff;
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: clamp(17px, 2.7vw, 23px);
+        font-weight: 700;
+        line-height: 1.35;
+      }
+
+      .ipad-safe-button {
+        display: inline-flex;
+        min-width: 330px;
+        min-height: 64px;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        padding: 14px 28px;
+        border: 3px solid #ffffff;
+        border-radius: 18px;
+        background: linear-gradient(180deg, #ff9a32, #ef5b19);
+        color: #ffffff;
+        font-size: clamp(21px, 3.4vw, 30px);
+        font-weight: 900;
+        text-decoration: none;
+        text-shadow: 0 3px 0 rgba(112, 35, 0, .62);
+        box-shadow: 0 10px 0 #9c3510, 0 16px 30px rgba(0, 0, 0, .36);
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      .ipad-safe-button:active {
+        transform: translateY(6px);
+        box-shadow: 0 4px 0 #9c3510, 0 10px 20px rgba(0, 0, 0, .34);
+      }
+
+      .ipad-safe-card .ipad-safe-note {
+        margin-top: 24px;
+        margin-bottom: 0;
+        color: #ffd84d;
+        font-size: clamp(14px, 2.1vw, 18px);
+      }
+
       @media (orientation: portrait) and (max-width: 900px) {
         #rotate-hint { display: flex; flex-direction: column; }
+        #ipad-safe-launch { align-items: flex-start; overflow-y: auto; }
+        .ipad-safe-card { margin: auto; padding: 24px 22px; }
+        .ipad-safe-button { min-width: min(330px, 82vw); }
       }
     </style>
   </head>
