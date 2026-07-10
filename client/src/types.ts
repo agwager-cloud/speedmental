@@ -1,0 +1,60 @@
+export type Phase = 'lobby' | 'countdown' | 'playing' | 'roundResults' | 'finalResults';
+export type Difficulty = 'foundation' | 'standard' | 'challenge';
+
+export interface GameSettings {
+  durationSeconds: number;
+  difficulty: Difficulty;
+  multiplicationMax: 10 | 12;
+  allowNegatives: boolean;
+}
+
+export interface PlayerSummary {
+  id: string;
+  name: string;
+  isHost: boolean;
+  connected: boolean;
+  colorIndex: number;
+  roundScore: number;
+  totalScore: number;
+  roundScores: number[];
+  waitingForNextRound: boolean;
+}
+
+export interface QuestionView {
+  id: string;
+  text: string;
+  answerLength: number;
+}
+
+export interface RoomSnapshot {
+  roomCode: string;
+  phase: Phase;
+  roundIndex: number;
+  operationName: string;
+  settings: GameSettings;
+  players: PlayerSummary[];
+  roundStartAt: number | null;
+  roundEndAt: number | null;
+  serverNow: number;
+  question: QuestionView | null;
+}
+
+export type ServerMessage =
+  | { type: 'welcome'; playerId: string; sessionToken: string; roomCode: string; isHost: boolean; serverNow: number }
+  | { type: 'state'; state: RoomSnapshot }
+  | { type: 'input_result'; status: 'prefix' | 'correct' | 'incorrect'; input: string; roundScore: number; totalScore: number; question?: QuestionView; serverNow: number }
+  | { type: 'error'; message: string }
+  | { type: 'kicked'; message: string };
+
+export type ClientMessage =
+  | { type: 'host_room'; name: string }
+  | { type: 'join_room'; name: string; roomCode: string }
+  | { type: 'resume'; roomCode: string; playerId: string; sessionToken: string }
+  | { type: 'update_settings'; settings: GameSettings }
+  | { type: 'start_game' }
+  | { type: 'next_round' }
+  | { type: 'play_again' }
+  | { type: 'return_lobby' }
+  | { type: 'attempt'; input: string }
+  | { type: 'kick_player'; playerId: string }
+  | { type: 'request_state' };

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#081b57" />
+    <title>Speed Mental</title>
+    <style>
+      html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #06133d; font-family: Arial, Helvetica, sans-serif; touch-action: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+      #game { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+      canvas { display: block; }
+      #rotate-hint { display: none; position: fixed; inset: 0; z-index: 9999; background: radial-gradient(circle at top, #1a4fcf, #07143d 70%); color: white; align-items: center; justify-content: center; text-align: center; padding: 28px; box-sizing: border-box; font-size: 24px; font-weight: 800; }
+      #rotate-hint span { display: block; font-size: 64px; margin-bottom: 18px; }
+      .sm-input-overlay { position: absolute; z-index: 1000; pointer-events: none; overflow: visible; contain: layout style; }
+      .sm-input { position: absolute; width: 330px; height: 48px; border-radius: 14px; border: 3px solid rgba(255,255,255,.85); background: rgba(5,18,57,.88); color: white; padding: 0 16px; box-sizing: border-box; font-family: 'Arial Black', 'Helvetica Neue', Arial, Helvetica, sans-serif; font-size: 22px; font-weight: 900; font-style: normal; line-height: 42px; letter-spacing: .1px; text-align: center; outline: none; appearance: none; -webkit-appearance: none; -webkit-font-smoothing: antialiased; font-synthesis: weight; caret-color: #ffd84d; box-shadow: 0 8px 24px rgba(0,0,0,.35); transform: translate(-50%, -50%) scale(var(--sm-scale, 1)); transform-origin: center center; pointer-events: auto; touch-action: manipulation; user-select: text; -webkit-user-select: text; }
+      .sm-input:focus { border-color: #ffd84d; box-shadow: 0 0 0 4px rgba(255,216,77,.22), 0 8px 24px rgba(0,0,0,.35); }
+      .sm-input::placeholder { color: rgba(255,255,255,.64); }
+      @media (orientation: portrait) and (max-width: 900px) {
+        #rotate-hint { display: flex; flex-direction: column; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="game"></div>
+    <div id="rotate-hint"><span>↻</span>Please rotate your device to landscape to play Speed Mental.</div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

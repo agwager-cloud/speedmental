@@ -1,0 +1,58 @@
+import type WebSocket from 'ws';
+
+export type Phase = 'lobby' | 'countdown' | 'playing' | 'roundResults' | 'finalResults';
+export type Difficulty = 'foundation' | 'standard' | 'challenge';
+
+export interface GameSettings {
+  durationSeconds: number;
+  difficulty: Difficulty;
+  multiplicationMax: 10 | 12;
+  allowNegatives: boolean;
+}
+
+export interface Question {
+  id: string;
+  text: string;
+  answer: string;
+}
+
+export interface Player {
+  id: string;
+  sessionToken: string;
+  name: string;
+  isHost: boolean;
+  connected: boolean;
+  colorIndex: number;
+  roundScore: number;
+  totalScore: number;
+  roundScores: number[];
+  question: Question | null;
+  lastQuestionText: string;
+  socket: WebSocket | null;
+  joinedAt: number;
+  waitingForNextRound: boolean;
+}
+
+export interface Room {
+  code: string;
+  phase: Phase;
+  roundIndex: number;
+  settings: GameSettings;
+  players: Map<string, Player>;
+  roundStartAt: number | null;
+  roundEndAt: number | null;
+  emptySince: number | null;
+}
+
+export type ClientMessage =
+  | { type: 'host_room'; name: string }
+  | { type: 'join_room'; name: string; roomCode: string }
+  | { type: 'resume'; roomCode: string; playerId: string; sessionToken: string }
+  | { type: 'update_settings'; settings: GameSettings }
+  | { type: 'start_game' }
+  | { type: 'next_round' }
+  | { type: 'play_again' }
+  | { type: 'return_lobby' }
+  | { type: 'attempt'; input: string }
+  | { type: 'kick_player'; playerId: string }
+  | { type: 'request_state' };

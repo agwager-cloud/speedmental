@@ -1,0 +1,208 @@
+import Phaser from 'phaser';
+import { net } from '../net/NetClient';
+import type { RoomSnapshot } from '../types';
+import { addButton, addPanel, COLORS, fitText, PLAYER_COLORS } from '../ui/theme';
+
+export abstract class BaseScene extends Phaser.Scene {
+  private static backgroundMusic?: Phaser.Sound.BaseSound;
+  private static waitingForAudioUnlock = false;
+  protected snapshot: RoomSnapshot | null = null;
+  private topBar?: Phaser.GameObjects.Container;
+  private manageOverlay?: Phaser.GameObjects.Container;
+  private toast?: Phaser.GameObjects.Container;
+  private muted = localStorage.getItem('speedmental_muted') === '1';
+
+  preload(): void {
+    if (!this.textures.exists('background')) {
+      this.load.image('background', 'assets/background.jpg');
+    }
+    if (!this.cache.audio.exists('backgroundMusic')) {
+      this.load.audio('backgroundMusic', 'assets/background.mp3');
+    }
+  }
+
+  protected bindNetwork(): void {
+    this.snapshot = net.snapshot;
+    const onState = (state: RoomSnapshot) => {
+      this.snapshot = state;
+      this.onState(state);
+      this.routeForPhase(state);
+    };
+    const onError = (message: string) => this.showToast(message, COLORS.red);
+    const onKicked = (message: string) => {
+      this.showToast(message, COLORS.red, 2500);
+      this.time.delayedCall(1500, () => this.scene.start('StartScene'));
+    };
+    net.on('state', onState);
+    net.on('server_error', onError);
+    net.on('kicked', onKicked);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      net.off('state', onState);
+      net.off('server_error', onError);
+      net.off('kicked', onKicked);
+    });
+  }
+
+  protected onState(_state: RoomSnapshot): void {}
+
+  protected routeForPhase(state: RoomSnapshot): void {
+    const current = this.scene.key;
+    const desired = state.phase === 'lobby'
+      ? 'LobbyScene'
+      : state.phase === 'countdown' || state.phase === 'playing'
+        ? 'GameScene'
+        : state.phase === 'roundResults'
+          ? 'RoundResultsScene'
+          : 'FinalResultsScene';
+    if (current !== desired) this.scene.start(desired);
+  }
+
+  protected drawArcadeBackground(title?: string): void {
+    if (this.textures.exists('background')) {
+      this.add.image(640, 360, 'background').setDisplaySize(1280, 720);
+    } else {
+      const fallback = this.add.graphics();
+      fallback.fillGradientStyle(0x07143d, 0x0c2f78, 0x07143d, 0x15104c, 1);
+      fallback.fillRect(0, 0, 1280, 720);
+    }
+
+    if (title) {
+      this.add.text(36, 25, title, {
+        fontFamily: 'Arial Black, Arial', fontSize: '38px', color: '#ffffff', stroke: '#08184d', strokeThickness: 8
+      });
+    }
+  }
+
+
+  protected createRoomCodeBadge(x: number, y: number, width = 150): Phaser.GameObjects.Container {
+    const code = this.snapshot?.roomCode || net.roomCode || '-----';
+    const shadow = this.add.rectangle(0, 4, width, 34, 0x000000, 0.28);
+    const bg = this.add.rectangle(0, 0, width, 34, 0x102f72, 0.96)
+      .setStrokeStyle(2, COLORS.cyan, 0.9);
+    const text = this.add.text(0, 0, `ROOM ${code}`, {
+      fontFamily: 'Arial Black', fontSize: '15px', color: '#ffd84d',
+      stroke: '#071943', strokeThickness: 3
+    }).setOrigin(0.5);
+    return this.add.container(x, y, [shadow, bg, text]).setDepth(950);
+  }
+
+  protected createTopControls(): void {
+    this.ensureBackgroundMusic();
+    if (this.topBar) this.topBar.destroy(true);
+    const items: Phaser.GameObjects.GameObject[] = [];
+    const sound = addButton(this, 1188, 38, 150, 46, this.muted ? '🔇 SOUND' : '🔊 SOUND', () => {
+      this.muted = !this.muted;
+      localStorage.setItem('speedmental_muted', this.muted ? '1' : '0');
+      this.sound.mute = this.muted;
+      if (!this.muted) this.ensureBackgroundMusic();
+      const t = sound.getData('labelText') as Phaser.GameObjects.Text;
+      t.setText(this.muted ? '🔇 SOUND' : '🔊 SOUND');
+    }, 0x23499c, 17);
+    items.push(sound);
+    if (net.isHost && net.playerId) {
+      const manage = addButton(this, 1007, 38, 190, 46, '👥 MANAGE', () => this.toggleManageOverlay(), COLORS.purple, 17);
+      items.push(manage);
+    }
+    this.topBar = this.add.container(0, 0, items).setDepth(1000);
+  }
+
+  protected ensureBackgroundMusic(): void {
+    this.sound.mute = this.muted;
+
+    const startMusic = () => {
+      if (!this.cache.audio.exists('backgroundMusic')) return;
+
+      if (!BaseScene.backgroundMusic) {
+        BaseScene.backgroundMusic = this.sound.add('backgroundMusic', {
+          loop: true,
+          volume: 0.34
+        });
+      }
+
+      if (!BaseScene.backgroundMusic.isPlaying) {
+        BaseScene.backgroundMusic.play();
+      }
+
+      this.sound.mute = this.muted;
+    };
+
+    if (this.sound.locked) {
+      if (!BaseScene.waitingForAudioUnlock) {
+        BaseScene.waitingForAudioUnlock = true;
+        this.sound.once(Phaser.Sound.Events.UNLOCKED, () => {
+          BaseScene.waitingForAudioUnlock = false;
+          startMusic();
+        });
+      }
+      return;
+    }
+
+    startMusic();
+  }
+
+  protected playCorrectTone(): void { if (!this.muted) this.beep(820, 0.06, 0.08); }
+  protected playWrongTone(): void { if (!this.muted) this.beep(190, 0.08, 0.12); }
+  protected playClickTone(): void { if (!this.muted) this.beep(520, 0.025, 0.035); }
+
+  private beep(frequency: number, gain: number, duration: number): void {
+    try {
+      const AudioContextClass = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextClass) return;
+      const ctx = new AudioContextClass();
+      const osc = ctx.createOscillator();
+      const volume = ctx.createGain();
+      osc.frequency.value = frequency;
+      volume.gain.value = gain;
+      osc.connect(volume); volume.connect(ctx.destination);
+      osc.start();
+      volume.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
+      osc.stop(ctx.currentTime + duration);
+      osc.addEventListener('ended', () => void ctx.close());
+    } catch { /* audio is optional */ }
+  }
+
+  private toggleManageOverlay(): void {
+    if (this.manageOverlay) {
+      this.manageOverlay.destroy(true);
+      this.manageOverlay = undefined;
+      return;
+    }
+    const snap = this.snapshot ?? net.snapshot;
+    if (!snap) return;
+    const blocker = this.add.rectangle(640, 360, 1280, 720, 0x000000, 0.72).setInteractive();
+    const panel = addPanel(this, 640, 360, 850, 590, 0.98);
+    const title = this.add.text(640, 94, 'MANAGE PLAYERS', { fontFamily: 'Arial Black', fontSize: '34px', color: '#ffffff' }).setOrigin(0.5);
+    const close = addButton(this, 985, 94, 120, 44, 'CLOSE', () => this.toggleManageOverlay(), COLORS.red, 16);
+    const children: Phaser.GameObjects.GameObject[] = [blocker, panel, title, close];
+    const players = [...snap.players].sort((a, b) => a.name.localeCompare(b.name));
+    players.forEach((p, index) => {
+      const col = index >= 20 ? 1 : 0;
+      const row = index % 20;
+      const x = 360 + col * 420;
+      const y = 140 + row * 23.5;
+      const color = PLAYER_COLORS[p.colorIndex % PLAYER_COLORS.length];
+      children.push(this.add.circle(x - 140, y, 8, color));
+      const name = this.add.text(x - 124, y, `${p.name}${p.isHost ? ' (Host)' : ''}`, { fontFamily: 'Arial', fontSize: '16px', color: p.connected ? '#ffffff' : '#aeb7d4' }).setOrigin(0, 0.5);
+      fitText(name, 220, 16, 12);
+      children.push(name);
+      if (!p.isHost) {
+        const remove = addButton(this, x + 130, y, 88, 20, 'REMOVE', () => {
+          net.send({ type: 'kick_player', playerId: p.id });
+          this.toggleManageOverlay();
+        }, COLORS.red, 11);
+        children.push(remove);
+      }
+    });
+    this.manageOverlay = this.add.container(0, 0, children).setDepth(2000);
+  }
+
+  protected showToast(message: string, color = COLORS.blue, duration = 1800): void {
+    this.toast?.destroy(true);
+    const width = Math.min(760, Math.max(340, message.length * 11));
+    const bg = this.add.rectangle(640, 655, width, 54, color, 0.96).setStrokeStyle(3, COLORS.white, 0.9);
+    const text = this.add.text(640, 655, message, { fontFamily: 'Arial Black', fontSize: '20px', color: '#ffffff', align: 'center' }).setOrigin(0.5);
+    this.toast = this.add.container(0, 0, [bg, text]).setDepth(3000);
+    this.tweens.add({ targets: this.toast, y: -8, duration: 160, yoyo: true });
+    this.time.delayedCall(duration, () => { this.toast?.destroy(true); this.toast = undefined; });
+  }
+}
