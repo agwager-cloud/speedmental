@@ -182,6 +182,8 @@ function createPlayer(
     roundScore: 0,
     totalScore: 0,
     roundScores: [],
+    roundAttemptCounts: [],
+    totalAttempts: 0,
     question: null,
     lastQuestionText: '',
     socket,
@@ -212,7 +214,7 @@ function handleAttempt(room: Room, player: Player, rawInput: string): void {
   const answer = player.question.answer;
 
   if (!raw || raw.length > 7 || !/^-?\d*$/.test(raw)) {
-    player.roundAttempts += 1;
+    recordAttempt(player);
     player.currentStreak = 0;
     return sendInputResult(player, 'incorrect', raw);
   }
@@ -239,26 +241,31 @@ function handleAttempt(room: Room, player: Player, rawInput: string): void {
 
   if (raw === '-') {
     if (answer.startsWith('-')) return sendInputResult(player, 'prefix', raw);
-    player.roundAttempts += 1;
+    recordAttempt(player);
     player.currentStreak = 0;
     return sendInputResult(player, 'incorrect', raw);
   }
 
   if (answer.startsWith(raw)) return sendInputResult(player, 'prefix', raw);
-  player.roundAttempts += 1;
+  recordAttempt(player);
   player.currentStreak = 0;
   return sendInputResult(player, 'incorrect', raw);
 }
 
 function scoreCorrectAnswer(room: Room, player: Player): void {
   const before = calculateRank(room, player);
-  player.roundAttempts += 1;
+  recordAttempt(player);
   player.currentStreak += 1;
   player.bestStreak = Math.max(player.bestStreak, player.currentStreak);
   player.roundScore += 1;
   player.totalScore += 1;
   const after = calculateRank(room, player);
   player.roundOvertakes += Math.max(0, before - after);
+}
+
+function recordAttempt(player: Player): void {
+  player.roundAttempts += 1;
+  player.totalAttempts += 1;
 }
 
 function sendInputResult(player: Player, status: 'prefix' | 'incorrect', input: string): void {
@@ -285,8 +292,23 @@ function calculateRank(room: Room, player: Player): number {
   return index < 0 ? ranked.length + 1 : index + 1;
 }
 
+function compareAccuracy(
+  aCorrect: number,
+  aAttempts: number,
+  bCorrect: number,
+  bAttempts: number
+): number {
+  const aDenominator = aAttempts > 0 ? aAttempts : 1;
+  const bDenominator = bAttempts > 0 ? bAttempts : 1;
+  return (bCorrect * aDenominator) - (aCorrect * bDenominator);
+}
+
 function compareRoundPlayers(a: Player, b: Player): number {
-  return b.roundScore - a.roundScore || b.totalScore - a.totalScore || a.name.localeCompare(b.name);
+  return b.roundScore - a.roundScore
+    || compareAccuracy(a.roundScore, a.roundAttempts, b.roundScore, b.roundAttempts)
+    || b.totalScore - a.totalScore
+    || compareAccuracy(a.totalScore, a.totalAttempts, b.totalScore, b.totalAttempts)
+    || a.name.localeCompare(b.name);
 }
 
 function resetAndStart(room: Room): void {
@@ -295,6 +317,8 @@ function resetAndStart(room: Room): void {
     p.roundScore = 0;
     p.totalScore = 0;
     p.roundScores = [];
+    p.roundAttemptCounts = [];
+    p.totalAttempts = 0;
     p.question = null;
     p.lastQuestionText = '';
     p.waitingForNextRound = false;
@@ -332,6 +356,7 @@ function finishRound(room: Room): void {
   room.roundEndAt = null;
   for (const p of room.players.values()) {
     p.roundScores[room.roundIndex] = p.waitingForNextRound ? 0 : p.roundScore;
+    p.roundAttemptCounts[room.roundIndex] = p.waitingForNextRound ? 0 : p.roundAttempts;
     if (!p.waitingForNextRound) {
       p.beatPersonalBest = p.roundScore > p.personalBestRoundScore;
       p.personalBestRoundScore = Math.max(p.personalBestRoundScore, p.roundScore);
@@ -358,6 +383,8 @@ function resetToLobby(room: Room): void {
     p.roundScore = 0;
     p.totalScore = 0;
     p.roundScores = [];
+    p.roundAttemptCounts = [];
+    p.totalAttempts = 0;
     p.question = null;
     p.lastQuestionText = '';
     p.waitingForNextRound = false;
@@ -436,7 +463,7 @@ function processBots(room: Room, now: number): boolean {
     if (!bot.nextBotAnswerAt || now < bot.nextBotAnswerAt) continue;
 
     const profile = BOT_PROFILES[bot.botProfileIndex % BOT_PROFILES.length];
-    bot.roundAttempts += 1;
+    recordAttempt(bot);
     if (Math.random() <= profile.accuracy) {
       const before = calculateRank(room, bot);
       bot.currentStreak += 1;
@@ -564,6 +591,8 @@ function sendSnapshot(room: Room, player: Player): void {
       roundScore: p.roundScore,
       totalScore: p.totalScore,
       roundScores: p.roundScores,
+      roundAttemptCounts: p.roundAttemptCounts,
+      totalAttempts: p.totalAttempts,
       waitingForNextRound: p.waitingForNextRound,
       currentStreak: p.currentStreak,
       bestStreak: p.bestStreak,

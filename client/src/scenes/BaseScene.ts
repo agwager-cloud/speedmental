@@ -21,6 +21,12 @@ export abstract class BaseScene extends Phaser.Scene {
     if (!this.cache.audio.exists('backgroundMusic')) {
       this.load.audio('backgroundMusic', 'assets/background.mp3');
     }
+    if (!this.textures.exists('f1CarsSheet')) {
+      this.load.spritesheet('f1CarsSheet', 'assets/f1_cars_sheet.png', {
+        frameWidth: 288,
+        frameHeight: 96
+      });
+    }
   }
 
   protected bindNetwork(): void {

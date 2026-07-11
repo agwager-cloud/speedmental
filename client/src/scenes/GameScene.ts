@@ -3,6 +3,7 @@ import { BaseScene } from './BaseScene';
 import { net } from '../net/NetClient';
 import type { PlayerSummary, RoomSnapshot } from '../types';
 import { addButton, addPanel, COLORS, fitText, PLAYER_COLORS } from '../ui/theme';
+import { compareRoundPlayers } from '../utils/ranking';
 
 type InputResult = {
   status: 'prefix' | 'correct' | 'incorrect';
@@ -27,6 +28,7 @@ type RaceVisual = {
   botBadge: Phaser.GameObjects.Text;
   racer: Phaser.GameObjects.Container;
   flame: Phaser.GameObjects.Triangle;
+  carImage: Phaser.GameObjects.Image;
   color: number;
 };
 
@@ -362,13 +364,13 @@ export class GameScene extends BaseScene {
       this.turboSegments.push(segment);
     }
 
-    this.eventBannerBg = this.add.rectangle(1030, 251, 370, 30, 0x164bb8, 0.96)
+    this.eventBannerBg = this.add.rectangle(1030, 252, 370, 26, 0x164bb8, 0.96)
       .setStrokeStyle(2, COLORS.white, 0.78);
-    this.eventBannerText = this.add.text(1030, 251, 'RACE READY', {
+    this.eventBannerText = this.add.text(1030, 252, 'RACE READY', {
       fontFamily: 'Arial Black', fontSize: '14px', color: '#ffffff',
       stroke: '#071943', strokeThickness: 3
     }).setOrigin(0.5);
-    this.eventBanner = this.add.container(0, 0, [this.eventBannerBg, this.eventBannerText]);
+    this.eventBanner = this.add.container(0, 0, [this.eventBannerBg, this.eventBannerText]).setDepth(40);
 
     const finishChildren: Phaser.GameObjects.GameObject[] = [];
     for (let row = 0; row < 38; row += 1) {
@@ -407,7 +409,7 @@ export class GameScene extends BaseScene {
   private renderRace(state: RoomSnapshot): void {
     const ranked = state.players
       .filter((p) => !p.waitingForNextRound)
-      .sort((a, b) => b.roundScore - a.roundScore || b.totalScore - a.totalScore || a.name.localeCompare(b.name));
+      .sort(compareRoundPlayers);
     const myIndex = ranked.findIndex((p) => p.id === net.playerId);
     const start = myIndex >= 0
       ? Math.max(0, Math.min(Math.max(0, ranked.length - 5), myIndex - 2))
@@ -428,7 +430,7 @@ export class GameScene extends BaseScene {
 
     visible.forEach((player, index) => {
       const rank = start + index + 1;
-      const targetY = 300 + index * 60;
+      const targetY = 306 + index * 56;
       const targetX = this.calculateRacerX(player.roundScore, minScore, maxScore);
       let visual = this.raceVisuals.get(player.id);
       if (!visual) {
@@ -493,14 +495,17 @@ export class GameScene extends BaseScene {
       trackSegments.push(this.add.rectangle(-112 + i * 23, 13, 13, 3, 0xffffff, i % 2 === 0 ? 0.42 : 0.2));
     }
 
-    const flame = this.add.triangle(-31, 1, 0, 8, 0, -8, -18, 0, 0xffb31a, 1);
-    const flameCore = this.add.triangle(-24, 1, 0, 5, 0, -5, -12, 0, 0xffffff, 0.9);
-    const body = this.add.rectangle(0, 0, 42, 15, color, 1).setStrokeStyle(2, 0xffffff, 0.9);
-    const nose = this.add.triangle(28, 0, -7, -8, -7, 8, 9, 0, color, 1).setStrokeStyle(2, 0xffffff, 0.8);
-    const cockpit = this.add.circle(4, -5, 6, 0xbcecff, 1).setStrokeStyle(1, 0x071943, 0.8);
-    const wheelBack = this.add.circle(-11, 10, 5, 0x071943, 1).setStrokeStyle(2, 0xffffff, 0.8);
-    const wheelFront = this.add.circle(13, 10, 5, 0x071943, 1).setStrokeStyle(2, 0xffffff, 0.8);
-    const racer = this.add.container(racerX, 12, [flame, flameCore, body, nose, cockpit, wheelBack, wheelFront]);
+    // Direction chevrons sit ahead of the car and point right. They are kept
+    // separate from the sprite so they remain crisp at the small race-panel size.
+    const directionArrow = this.add.triangle(66, 4, 0, -10, 0, 10, 25, 0, 0xffb31a, 1);
+    const directionArrowCore = this.add.triangle(57, 4, 0, -6, 0, 6, 15, 0, 0xffffff, 0.92);
+    const shadow = this.add.ellipse(3, 17, 94, 12, 0x000000, 0.22);
+    const carImage = this.add.image(3, 4, 'f1CarsSheet', this.getCarFrame(player))
+      .setOrigin(0.5)
+      .setScale(0.36)
+      .setFlipX(true);
+    const racer = this.add.container(racerX, 12, [shadow, carImage, directionArrow, directionArrowCore]);
+    const flame = directionArrow;
 
     const container = this.add.container(1030, y, [
       row,
@@ -524,6 +529,7 @@ export class GameScene extends BaseScene {
       botBadge,
       racer,
       flame,
+      carImage,
       color
     };
   }
@@ -564,9 +570,16 @@ export class GameScene extends BaseScene {
   }
 
   private calculateRacerX(score: number, minScore: number, maxScore: number): number {
-    if (maxScore === minScore) return -18;
+    if (maxScore === minScore) return -12;
     const range = Math.max(4, maxScore - minScore);
-    return Phaser.Math.Clamp(-90 + ((score - minScore) / range) * 180, -90, 92);
+    return Phaser.Math.Clamp(-72 + ((score - minScore) / range) * 144, -72, 72);
+  }
+
+  private getCarFrame(player: PlayerSummary): number {
+    const seed = `${player.id}:${player.colorIndex}:${player.isBot ? 'b' : 'p'}`;
+    let hash = 0;
+    for (let i = 0; i < seed.length; i += 1) hash = ((hash * 31) + seed.charCodeAt(i)) | 0;
+    return Math.abs(hash) % 12;
   }
 
   private emitBoost(visual: RaceVisual, isMine: boolean): void {
@@ -581,8 +594,8 @@ export class GameScene extends BaseScene {
       onComplete: () => visual.flame.setScale(1)
     });
 
-    const globalX = visual.container.x + visual.racer.x - 28;
-    const globalY = visual.container.y + 12;
+    const globalX = visual.container.x + visual.racer.x + 66;
+    const globalY = visual.container.y + 16;
     for (let i = 0; i < (isMine ? 7 : 4); i += 1) {
       const spark = this.add.circle(
         globalX - Phaser.Math.Between(0, 18),
@@ -593,7 +606,7 @@ export class GameScene extends BaseScene {
       ).setDepth(25);
       this.tweens.add({
         targets: spark,
-        x: spark.x - Phaser.Math.Between(28, 55),
+        x: spark.x + Phaser.Math.Between(28, 55),
         alpha: 0,
         scale: 0.2,
         duration: Phaser.Math.Between(260, 430),
@@ -679,8 +692,8 @@ export class GameScene extends BaseScene {
     if (active && this.eventBanner) {
       this.tweens.add({
         targets: this.eventBanner,
-        scaleX: 1.035,
-        scaleY: 1.08,
+        scaleX: 1.025,
+        scaleY: 1.04,
         duration: 420,
         yoyo: true,
         repeat: -1
@@ -698,7 +711,7 @@ export class GameScene extends BaseScene {
     this.eventBannerBg.setFillStyle(color, 0.98);
     this.eventBannerText.setText(message);
     this.eventBanner?.setScale(1);
-    this.tweens.add({ targets: this.eventBanner, scaleX: 1.04, scaleY: 1.12, duration: 130, yoyo: true });
+    this.tweens.add({ targets: this.eventBanner, scaleX: 1.025, scaleY: 1.06, duration: 130, yoyo: true });
     this.raceEventTimer = this.time.delayedCall(1200, () => {
       this.raceEventActive = false;
       this.eventBannerBg?.setFillStyle(this.finalSprintActive ? COLORS.orange : 0x164bb8, 0.96);
@@ -735,7 +748,7 @@ export class GameScene extends BaseScene {
         fontFamily: 'Arial Black', fontSize: '110px', color: '#ffffff',
         stroke: '#071943', strokeThickness: 12
       }).setOrigin(0.5);
-      const caption = this.add.text(640, 505, `Get ready for ${this.snapshot?.operationName ?? ''}!`, {
+      const caption = this.add.text(640, 548, `Get ready for ${this.snapshot?.operationName ?? ''}!`, {
         fontFamily: 'Arial Black', fontSize: '28px', color: '#ffd84d'
       }).setOrigin(0.5);
       this.countdownLayer = this.add.container(0, 0, [blocker, circle, text, caption]).setDepth(1500);

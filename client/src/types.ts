@@ -20,6 +20,8 @@ export interface PlayerSummary {
   roundScore: number;
   totalScore: number;
   roundScores: number[];
+  roundAttemptCounts: number[];
+  totalAttempts: number;
   waitingForNextRound: boolean;
   currentStreak: number;
   bestStreak: number;

@@ -29,6 +29,8 @@ export interface Player {
   roundScore: number;
   totalScore: number;
   roundScores: number[];
+  roundAttemptCounts: number[];
+  totalAttempts: number;
   question: Question | null;
   lastQuestionText: string;
   socket: WebSocket | null;
