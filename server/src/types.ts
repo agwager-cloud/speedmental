@@ -2,12 +2,14 @@ import type WebSocket from 'ws';
 
 export type Phase = 'lobby' | 'countdown' | 'playing' | 'roundResults' | 'finalResults';
 export type Difficulty = 'foundation' | 'standard' | 'challenge';
+export type TestBotCount = 0 | 5 | 10 | 20;
 
 export interface GameSettings {
   durationSeconds: number;
   difficulty: Difficulty;
   multiplicationMax: 10 | 12;
   allowNegatives: boolean;
+  testBotCount: TestBotCount;
 }
 
 export interface Question {
@@ -21,6 +23,7 @@ export interface Player {
   sessionToken: string;
   name: string;
   isHost: boolean;
+  isBot: boolean;
   connected: boolean;
   colorIndex: number;
   roundScore: number;
@@ -31,6 +34,14 @@ export interface Player {
   socket: WebSocket | null;
   joinedAt: number;
   waitingForNextRound: boolean;
+  currentStreak: number;
+  bestStreak: number;
+  roundOvertakes: number;
+  roundAttempts: number;
+  personalBestRoundScore: number;
+  beatPersonalBest: boolean;
+  botProfileIndex: number;
+  nextBotAnswerAt: number | null;
 }
 
 export interface Room {

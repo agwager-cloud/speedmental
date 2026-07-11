@@ -1,8 +1,34 @@
 import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { net } from '../net/NetClient';
-import type { RoomSnapshot } from '../types';
+import type { PlayerSummary, RoomSnapshot } from '../types';
 import { addButton, addPanel, COLORS, fitText, PLAYER_COLORS } from '../ui/theme';
+
+type InputResult = {
+  status: 'prefix' | 'correct' | 'incorrect';
+  input: string;
+  roundScore: number;
+  totalScore: number;
+  currentStreak: number;
+  bestStreak: number;
+  roundOvertakes: number;
+  roundAttempts: number;
+  question?: { id: string; text: string; answerLength: number };
+};
+
+type RaceVisual = {
+  playerId: string;
+  container: Phaser.GameObjects.Container;
+  row: Phaser.GameObjects.Rectangle;
+  rankCircle: Phaser.GameObjects.Arc;
+  rankText: Phaser.GameObjects.Text;
+  nameText: Phaser.GameObjects.Text;
+  scoreText: Phaser.GameObjects.Text;
+  botBadge: Phaser.GameObjects.Text;
+  racer: Phaser.GameObjects.Container;
+  flame: Phaser.GameObjects.Triangle;
+  color: number;
+};
 
 export class GameScene extends BaseScene {
   private questionText?: Phaser.GameObjects.Text;
@@ -13,13 +39,32 @@ export class GameScene extends BaseScene {
   private timerBarMax = 580;
   private scoreText?: Phaser.GameObjects.Text;
   private roundText?: Phaser.GameObjects.Text;
-  private trackerLayer?: Phaser.GameObjects.Container;
   private countdownLayer?: Phaser.GameObjects.Container;
   private spectatorLayer?: Phaser.GameObjects.Container;
   private answerInput = '';
   private lastQuestionId = '';
   private phase = '';
   private isSpectating = false;
+  private keyboardHandler?: (event: KeyboardEvent) => void;
+
+  private raceVisuals = new Map<string, RaceVisual>();
+  private previousScores = new Map<string, number>();
+  private previousMyRank: number | null = null;
+  private lastRaceRoundIndex = -1;
+  private positionText?: Phaser.GameObjects.Text;
+  private streakText?: Phaser.GameObjects.Text;
+  private turboStatusText?: Phaser.GameObjects.Text;
+  private turboSegments: Phaser.GameObjects.Rectangle[] = [];
+  private rivalNameText?: Phaser.GameObjects.Text;
+  private rivalGapText?: Phaser.GameObjects.Text;
+  private checkpointText?: Phaser.GameObjects.Text;
+  private eventBanner?: Phaser.GameObjects.Container;
+  private eventBannerBg?: Phaser.GameObjects.Rectangle;
+  private eventBannerText?: Phaser.GameObjects.Text;
+  private finishLine?: Phaser.GameObjects.Container;
+  private finalSprintActive = false;
+  private raceEventActive = false;
+  private raceEventTimer?: Phaser.Time.TimerEvent;
 
   constructor() { super('GameScene'); }
 
@@ -27,16 +72,17 @@ export class GameScene extends BaseScene {
     this.drawArcadeBackground();
 
     addPanel(this, 420, 392, 780, 604, 0.88);
-    addPanel(this, 1030, 405, 420, 570, 0.92);
+    addPanel(this, 1030, 405, 420, 570, 0.94);
 
     this.roundText = this.add.text(42, 32, 'ROUND', {
       fontFamily: 'Arial Black', fontSize: '29px', color: '#ffd84d',
       stroke: '#071943', strokeThickness: 7
     });
-    this.scoreText = this.add.text(796, 58, 'SCORE 0', {
-      fontFamily: 'Arial Black', fontSize: '27px', color: '#ffffff'
+    this.scoreText = this.add.text(778, 38, 'SCORE 0', {
+      fontFamily: 'Arial Black', fontSize: '27px', color: '#ffffff',
+      stroke: '#071943', strokeThickness: 5
     }).setOrigin(1, 0.5);
-    this.createRoomCodeBadge(830, 22, 140);
+    this.createRoomCodeBadge(1030, 99, 220);
 
     this.timerText = this.add.text(420, 116, 'TIME 1:00', {
       fontFamily: 'Arial Black', fontSize: '25px', color: '#ffffff',
@@ -61,28 +107,16 @@ export class GameScene extends BaseScene {
       fontFamily: 'Arial Black', fontSize: '43px', color: '#ffd84d',
       stroke: '#071943', strokeThickness: 7
     }).setOrigin(0.5);
-    this.feedbackText = this.add.text(420, 352, 'Enter your answer', {
+    this.feedbackText = this.add.text(420, 352, 'Tap keypad or type your answer', {
       fontFamily: 'Arial Black', fontSize: '19px', color: '#dcecff'
     }).setOrigin(0.5);
 
     this.createKeypad();
-
-    this.add.text(1030, 142, 'LIVE CLASS RACE', {
-      fontFamily: 'Arial Black', fontSize: '24px', color: '#ffffff'
-    }).setOrigin(0.5);
-    this.add.text(1030, 174, 'Your nearby positions update live', {
-      fontFamily: 'Arial', fontSize: '15px', color: '#94b9f5'
-    }).setOrigin(0.5);
-
+    this.installKeyboardInput();
+    this.createRaceChrome();
     this.createTopControls();
 
-    const onInput = (msg: {
-      status: 'prefix' | 'correct' | 'incorrect';
-      input: string;
-      roundScore: number;
-      totalScore: number;
-      question?: { id: string; text: string; answerLength: number };
-    }) => this.handleInputResult(msg);
+    const onInput = (msg: InputResult) => this.handleInputResult(msg);
     net.on('input_result', onInput);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => net.off('input_result', onInput));
 
@@ -111,6 +145,9 @@ export class GameScene extends BaseScene {
       this.timerBar?.setFillStyle(ratio < 0.2 ? COLORS.red : ratio < 0.45 ? COLORS.yellow : COLORS.green);
       const seconds = Math.ceil(remaining / 1000);
       this.timerText?.setText(`TIME ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
+      this.updateRaceTime(remaining, total);
+    } else {
+      this.setFinalSprint(false);
     }
   }
 
@@ -118,10 +155,17 @@ export class GameScene extends BaseScene {
     this.phase = state.phase;
     this.createTopControls();
 
+    if (state.roundIndex !== this.lastRaceRoundIndex) {
+      this.lastRaceRoundIndex = state.roundIndex;
+      this.previousScores.clear();
+      this.previousMyRank = null;
+      this.clearRaceVisuals();
+    }
+
     const me = state.players.find((p) => p.id === net.playerId);
     this.isSpectating = me?.waitingForNextRound === true;
     this.roundText?.setText(`ROUND ${state.roundIndex + 1}: ${state.operationName.toUpperCase()}`);
-    fitText(this.roundText!, 610, 29, 20);
+    fitText(this.roundText!, 560, 29, 20);
     this.scoreText?.setText(`SCORE ${me?.roundScore ?? 0}`);
 
     if (this.isSpectating) {
@@ -139,7 +183,40 @@ export class GameScene extends BaseScene {
       this.answerText?.setText(' ');
     }
 
-    this.renderTracker(state);
+    this.renderRace(state);
+  }
+
+  private installKeyboardInput(): void {
+    const handler = (event: KeyboardEvent): void => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.matches('input, textarea, [contenteditable="true"]')) return;
+
+      let mappedKey: string | null = null;
+      if (/^[0-9]$/.test(event.key)) {
+        mappedKey = event.key;
+      } else if (event.key === '-' || event.code === 'NumpadSubtract') {
+        mappedKey = '−';
+      } else if (event.key === 'Backspace') {
+        mappedKey = '⌫';
+      } else if (event.key === 'Delete' || event.key === 'Escape') {
+        mappedKey = 'CLEAR ALL';
+      }
+
+      if (!mappedKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.pressKey(mappedKey);
+    };
+
+    this.keyboardHandler = handler;
+    window.addEventListener('keydown', handler, true);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      if (this.keyboardHandler) {
+        window.removeEventListener('keydown', this.keyboardHandler, true);
+        this.keyboardHandler = undefined;
+      }
+    });
   }
 
   private createKeypad(): void {
@@ -163,7 +240,7 @@ export class GameScene extends BaseScene {
   }
 
   private pressKey(key: string): void {
-    if (this.phase !== 'playing' || this.isSpectating) return;
+    if (this.phase !== 'playing' || this.isSpectating || this.hasBlockingOverlay()) return;
     this.playClickTone();
 
     if (key === 'CLEAR ALL') {
@@ -181,8 +258,6 @@ export class GameScene extends BaseScene {
 
     if (key === '−') {
       if (this.answerInput.length > 0) {
-        // Send the deliberately malformed order to the server. It returns the
-        // same incorrect feedback used for any other wrong answer and clears it.
         net.send({ type: 'attempt', input: `${this.answerInput}-` });
         return;
       }
@@ -202,13 +277,7 @@ export class GameScene extends BaseScene {
     return this.answerInput ? this.answerInput.replace('-', '−') : ' ';
   }
 
-  private handleInputResult(msg: {
-    status: 'prefix' | 'correct' | 'incorrect';
-    input: string;
-    roundScore: number;
-    totalScore: number;
-    question?: { id: string; text: string; answerLength: number };
-  }): void {
+  private handleInputResult(msg: InputResult): void {
     if (msg.status === 'prefix') {
       this.feedbackText?.setText('Keep going…').setColor('#dcecff');
       return;
@@ -216,7 +285,7 @@ export class GameScene extends BaseScene {
 
     if (msg.status === 'incorrect') {
       this.playWrongTone();
-      this.feedbackText?.setText('INCORRECT — TRY AGAIN').setColor('#ff7180');
+      this.feedbackText?.setText('INCORRECT — STREAK RESET').setColor('#ff7180');
       this.tweens.add({
         targets: this.answerText,
         x: { from: 410, to: 430 },
@@ -227,15 +296,24 @@ export class GameScene extends BaseScene {
       });
       this.answerInput = '';
       this.answerText?.setText(' ');
-      this.time.delayedCall(650, () => this.feedbackText?.setText('Enter your answer').setColor('#dcecff'));
+      this.updateTurboMeter(msg.currentStreak);
+      this.time.delayedCall(650, () => this.feedbackText?.setText('Tap keypad or type your answer').setColor('#dcecff'));
       return;
     }
 
     this.playCorrectTone();
-    this.feedbackText?.setText('CORRECT! +1').setColor('#52e58a');
+    const boostLabel = msg.currentStreak >= 8
+      ? 'ON FIRE! +1'
+      : msg.currentStreak >= 5
+        ? 'TURBO! +1'
+        : msg.currentStreak >= 3
+          ? 'SPEED BOOST! +1'
+          : 'CORRECT! +1';
+    this.feedbackText?.setText(boostLabel).setColor('#52e58a');
     this.scoreText?.setText(`SCORE ${msg.roundScore}`);
     this.answerInput = '';
     this.answerText?.setText(' ');
+    this.updateTurboMeter(msg.currentStreak);
 
     if (msg.question) {
       this.lastQuestionId = msg.question.id;
@@ -243,7 +321,408 @@ export class GameScene extends BaseScene {
       fitText(this.questionText!, 690, 62, 38);
     }
 
-    this.time.delayedCall(250, () => this.feedbackText?.setText('Enter your answer').setColor('#dcecff'));
+    this.time.delayedCall(250, () => this.feedbackText?.setText('Tap keypad or type your answer').setColor('#dcecff'));
+  }
+
+  private createRaceChrome(): void {
+    this.add.text(1030, 136, 'NEON CLASS RACE', {
+      fontFamily: 'Arial Black', fontSize: '23px', color: '#ffffff',
+      stroke: '#071943', strokeThickness: 5
+    }).setOrigin(0.5);
+    this.add.text(1030, 163, 'Answer • accelerate • overtake', {
+      fontFamily: 'Arial Black', fontSize: '13px', color: '#7eeaff'
+    }).setOrigin(0.5);
+
+    this.add.rectangle(898, 205, 128, 58, 0x102f72, 0.98)
+      .setStrokeStyle(2, COLORS.cyan, 0.82);
+    this.add.text(898, 190, 'POSITION', {
+      fontFamily: 'Arial Black', fontSize: '11px', color: '#9fc4ff'
+    }).setOrigin(0.5);
+    this.positionText = this.add.text(898, 215, '--', {
+      fontFamily: 'Arial Black', fontSize: '24px', color: '#ffd84d',
+      stroke: '#071943', strokeThickness: 4
+    }).setOrigin(0.5);
+
+    this.add.rectangle(1098, 205, 252, 58, 0x102f72, 0.98)
+      .setStrokeStyle(2, COLORS.purple, 0.9);
+    this.add.text(988, 189, 'TURBO', {
+      fontFamily: 'Arial Black', fontSize: '11px', color: '#c7b8ff'
+    }).setOrigin(0, 0.5);
+    this.turboStatusText = this.add.text(1088, 189, 'BUILDING', {
+      fontFamily: 'Arial Black', fontSize: '11px', color: '#ffffff'
+    }).setOrigin(0.5);
+    this.streakText = this.add.text(1208, 189, '×0', {
+      fontFamily: 'Arial Black', fontSize: '16px', color: '#ffd84d'
+    }).setOrigin(1, 0.5);
+
+    this.turboSegments = [];
+    for (let i = 0; i < 8; i += 1) {
+      const segment = this.add.rectangle(989 + i * 27, 217, 21, 12, 0x203a70, 0.9)
+        .setStrokeStyle(1, 0xffffff, 0.28);
+      this.turboSegments.push(segment);
+    }
+
+    this.eventBannerBg = this.add.rectangle(1030, 251, 370, 30, 0x164bb8, 0.96)
+      .setStrokeStyle(2, COLORS.white, 0.78);
+    this.eventBannerText = this.add.text(1030, 251, 'RACE READY', {
+      fontFamily: 'Arial Black', fontSize: '14px', color: '#ffffff',
+      stroke: '#071943', strokeThickness: 3
+    }).setOrigin(0.5);
+    this.eventBanner = this.add.container(0, 0, [this.eventBannerBg, this.eventBannerText]);
+
+    const finishChildren: Phaser.GameObjects.GameObject[] = [];
+    for (let row = 0; row < 38; row += 1) {
+      for (let col = 0; col < 2; col += 1) {
+        finishChildren.push(this.add.rectangle(
+          1204 + col * 6,
+          277 + row * 8,
+          6,
+          8,
+          (row + col) % 2 === 0 ? 0xffffff : 0x071943,
+          0.95
+        ).setOrigin(0));
+      }
+    }
+    this.finishLine = this.add.container(0, 0, finishChildren).setVisible(false);
+
+    this.add.rectangle(1030, 610, 370, 60, 0x0a1d50, 0.98)
+      .setStrokeStyle(2, COLORS.yellow, 0.72);
+    this.add.text(862, 593, 'NEXT RIVAL', {
+      fontFamily: 'Arial Black', fontSize: '10px', color: '#ffd84d'
+    });
+    this.rivalNameText = this.add.text(862, 613, 'Finding rival…', {
+      fontFamily: 'Arial Black', fontSize: '17px', color: '#ffffff'
+    });
+    this.rivalGapText = this.add.text(1210, 617, '', {
+      fontFamily: 'Arial Black', fontSize: '12px', color: '#7eeaff', align: 'right',
+      wordWrap: { width: 150 }
+    }).setOrigin(1, 0.5);
+
+    this.checkpointText = this.add.text(1030, 665, 'CHECKPOINT 1 / 3', {
+      fontFamily: 'Arial Black', fontSize: '13px', color: '#9fc4ff',
+      stroke: '#071943', strokeThickness: 3
+    }).setOrigin(0.5);
+  }
+
+  private renderRace(state: RoomSnapshot): void {
+    const ranked = state.players
+      .filter((p) => !p.waitingForNextRound)
+      .sort((a, b) => b.roundScore - a.roundScore || b.totalScore - a.totalScore || a.name.localeCompare(b.name));
+    const myIndex = ranked.findIndex((p) => p.id === net.playerId);
+    const start = myIndex >= 0
+      ? Math.max(0, Math.min(Math.max(0, ranked.length - 5), myIndex - 2))
+      : 0;
+    const visible = ranked.slice(start, start + 5);
+    const visibleIds = new Set(visible.map((p) => p.id));
+
+    for (const [id, visual] of this.raceVisuals) {
+      if (!visibleIds.has(id)) {
+        visual.container.destroy(true);
+        this.raceVisuals.delete(id);
+      }
+    }
+
+    const scores = visible.map((p) => p.roundScore);
+    const minScore = scores.length > 0 ? Math.min(...scores) : 0;
+    const maxScore = scores.length > 0 ? Math.max(...scores) : 0;
+
+    visible.forEach((player, index) => {
+      const rank = start + index + 1;
+      const targetY = 300 + index * 60;
+      const targetX = this.calculateRacerX(player.roundScore, minScore, maxScore);
+      let visual = this.raceVisuals.get(player.id);
+      if (!visual) {
+        visual = this.createRaceVisual(player, rank, targetY, targetX);
+        this.raceVisuals.set(player.id, visual);
+      }
+      this.updateRaceVisual(visual, player, rank, targetY, targetX);
+
+      const previous = this.previousScores.get(player.id);
+      if (previous !== undefined && player.roundScore > previous) {
+        this.emitBoost(visual, player.id === net.playerId);
+      }
+      this.previousScores.set(player.id, player.roundScore);
+    });
+
+    const me = myIndex >= 0 ? ranked[myIndex] : undefined;
+    this.positionText?.setText(myIndex >= 0 ? this.ordinal(myIndex + 1).toUpperCase() : 'WATCH');
+    this.updateTurboMeter(me?.currentStreak ?? 0);
+    this.updateRivalCard(ranked, myIndex);
+
+    if (myIndex >= 0 && this.previousMyRank !== null && this.previousMyRank !== myIndex + 1) {
+      if (myIndex + 1 < this.previousMyRank) {
+        this.showRaceEvent(`OVERTAKE!  ${this.ordinal(this.previousMyRank)} → ${this.ordinal(myIndex + 1)}`, COLORS.green);
+      } else {
+        this.showRaceEvent('RIVAL PASSED — CHARGE THE TURBO!', COLORS.orange);
+      }
+    }
+    this.previousMyRank = myIndex >= 0 ? myIndex + 1 : null;
+  }
+
+  private createRaceVisual(
+    player: PlayerSummary,
+    rank: number,
+    y: number,
+    racerX: number
+  ): RaceVisual {
+    const mine = player.id === net.playerId;
+    const color = PLAYER_COLORS[player.colorIndex % PLAYER_COLORS.length];
+    const row = this.add.rectangle(0, 0, 370, 52, mine ? color : 0x15346f, mine ? 0.9 : 0.78)
+      .setStrokeStyle(mine ? 3 : 2, mine ? COLORS.yellow : 0x5f8de5, 0.95);
+
+    const rankCircle = this.add.circle(-160, 0, 17, mine ? 0xffd84d : 0x071943, 0.98)
+      .setStrokeStyle(2, 0xffffff, 0.82);
+    const rankText = this.add.text(-160, 0, String(rank), {
+      fontFamily: 'Arial Black', fontSize: '15px', color: mine ? '#071943' : '#ffffff'
+    }).setOrigin(0.5);
+    const nameText = this.add.text(-132, -15, player.name, {
+      fontFamily: 'Arial Black', fontSize: mine ? '15px' : '14px',
+      color: mine ? '#071943' : '#ffffff'
+    }).setOrigin(0, 0.5);
+    fitText(nameText, 165, mine ? 15 : 14, 10);
+    const scoreText = this.add.text(164, -15, `${player.roundScore}`, {
+      fontFamily: 'Arial Black', fontSize: '18px', color: mine ? '#071943' : '#ffd84d'
+    }).setOrigin(1, 0.5);
+    const botBadge = this.add.text(95, -15, 'BOT', {
+      fontFamily: 'Arial Black', fontSize: '8px', color: '#071943',
+      backgroundColor: '#ffd84d', padding: { x: 4, y: 2 }
+    }).setOrigin(0, 0.5).setVisible(player.isBot);
+
+    const trackSegments: Phaser.GameObjects.Rectangle[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      trackSegments.push(this.add.rectangle(-112 + i * 23, 13, 13, 3, 0xffffff, i % 2 === 0 ? 0.42 : 0.2));
+    }
+
+    const flame = this.add.triangle(-31, 1, 0, 8, 0, -8, -18, 0, 0xffb31a, 1);
+    const flameCore = this.add.triangle(-24, 1, 0, 5, 0, -5, -12, 0, 0xffffff, 0.9);
+    const body = this.add.rectangle(0, 0, 42, 15, color, 1).setStrokeStyle(2, 0xffffff, 0.9);
+    const nose = this.add.triangle(28, 0, -7, -8, -7, 8, 9, 0, color, 1).setStrokeStyle(2, 0xffffff, 0.8);
+    const cockpit = this.add.circle(4, -5, 6, 0xbcecff, 1).setStrokeStyle(1, 0x071943, 0.8);
+    const wheelBack = this.add.circle(-11, 10, 5, 0x071943, 1).setStrokeStyle(2, 0xffffff, 0.8);
+    const wheelFront = this.add.circle(13, 10, 5, 0x071943, 1).setStrokeStyle(2, 0xffffff, 0.8);
+    const racer = this.add.container(racerX, 12, [flame, flameCore, body, nose, cockpit, wheelBack, wheelFront]);
+
+    const container = this.add.container(1030, y, [
+      row,
+      ...trackSegments,
+      rankCircle,
+      rankText,
+      nameText,
+      scoreText,
+      botBadge,
+      racer
+    ]).setDepth(mine ? 20 : 10);
+
+    return {
+      playerId: player.id,
+      container,
+      row,
+      rankCircle,
+      rankText,
+      nameText,
+      scoreText,
+      botBadge,
+      racer,
+      flame,
+      color
+    };
+  }
+
+  private updateRaceVisual(
+    visual: RaceVisual,
+    player: PlayerSummary,
+    rank: number,
+    targetY: number,
+    targetX: number
+  ): void {
+    const mine = player.id === net.playerId;
+    visual.rankText.setText(String(rank));
+    visual.nameText.setText(player.name);
+    fitText(visual.nameText, 165, mine ? 15 : 14, 10);
+    visual.scoreText.setText(String(player.roundScore));
+    visual.botBadge.setVisible(player.isBot);
+    visual.row.setFillStyle(mine ? visual.color : 0x15346f, mine ? 0.9 : 0.78);
+    visual.row.setStrokeStyle(mine ? 3 : 2, mine ? COLORS.yellow : 0x5f8de5, 0.95);
+    visual.rankCircle.setFillStyle(mine ? 0xffd84d : 0x071943, 0.98);
+    visual.rankText.setColor(mine ? '#071943' : '#ffffff');
+    visual.nameText.setColor(mine ? '#071943' : '#ffffff');
+    visual.scoreText.setColor(mine ? '#071943' : '#ffd84d');
+    visual.container.setDepth(mine ? 20 : 10);
+
+    this.tweens.add({
+      targets: visual.container,
+      y: targetY,
+      duration: 360,
+      ease: 'Cubic.Out'
+    });
+    this.tweens.add({
+      targets: visual.racer,
+      x: targetX,
+      duration: 430,
+      ease: 'Back.Out'
+    });
+  }
+
+  private calculateRacerX(score: number, minScore: number, maxScore: number): number {
+    if (maxScore === minScore) return -18;
+    const range = Math.max(4, maxScore - minScore);
+    return Phaser.Math.Clamp(-90 + ((score - minScore) / range) * 180, -90, 92);
+  }
+
+  private emitBoost(visual: RaceVisual, isMine: boolean): void {
+    visual.flame.setScale(isMine ? 1.7 : 1.35);
+    this.tweens.add({
+      targets: visual.racer,
+      scaleX: isMine ? 1.18 : 1.08,
+      scaleY: isMine ? 1.18 : 1.08,
+      duration: 110,
+      yoyo: true,
+      ease: 'Sine.Out',
+      onComplete: () => visual.flame.setScale(1)
+    });
+
+    const globalX = visual.container.x + visual.racer.x - 28;
+    const globalY = visual.container.y + 12;
+    for (let i = 0; i < (isMine ? 7 : 4); i += 1) {
+      const spark = this.add.circle(
+        globalX - Phaser.Math.Between(0, 18),
+        globalY + Phaser.Math.Between(-8, 8),
+        Phaser.Math.Between(2, 4),
+        i % 2 === 0 ? COLORS.yellow : visual.color,
+        0.95
+      ).setDepth(25);
+      this.tweens.add({
+        targets: spark,
+        x: spark.x - Phaser.Math.Between(28, 55),
+        alpha: 0,
+        scale: 0.2,
+        duration: Phaser.Math.Between(260, 430),
+        onComplete: () => spark.destroy()
+      });
+    }
+  }
+
+  private updateTurboMeter(streak: number): void {
+    const filled = Math.min(8, Math.max(0, streak));
+    const color = streak >= 8
+      ? COLORS.pink
+      : streak >= 5
+        ? COLORS.orange
+        : streak >= 3
+          ? COLORS.yellow
+          : COLORS.cyan;
+    this.turboSegments.forEach((segment, index) => {
+      segment.setFillStyle(index < filled ? color : 0x203a70, index < filled ? 1 : 0.9);
+    });
+    this.streakText?.setText(`×${streak}`);
+    const status = streak >= 8
+      ? 'ON FIRE'
+      : streak >= 5
+        ? 'TURBO'
+        : streak >= 3
+          ? 'BOOST'
+          : streak >= 1
+            ? 'BUILDING'
+            : 'READY';
+    this.turboStatusText?.setText(status).setColor(streak >= 5 ? '#ffd84d' : '#ffffff');
+  }
+
+  private updateRivalCard(ranked: PlayerSummary[], myIndex: number): void {
+    if (myIndex < 0) {
+      const leader = ranked[0];
+      this.rivalNameText?.setText(leader ? `Watching ${leader.name}` : 'Waiting for racers…');
+      this.rivalGapText?.setText(leader ? `${leader.roundScore} correct` : '');
+      return;
+    }
+
+    const me = ranked[myIndex];
+    if (myIndex === 0) {
+      const chaser = ranked[1];
+      this.rivalNameText?.setText('YOU ARE LEADING!');
+      this.rivalGapText?.setText(chaser
+        ? `${Math.max(0, me.roundScore - chaser.roundScore)} answer${Math.abs(me.roundScore - chaser.roundScore) === 1 ? '' : 's'} clear`
+        : 'Hold the line');
+      return;
+    }
+
+    const rival = ranked[myIndex - 1];
+    const answersNeeded = Math.max(1, rival.roundScore - me.roundScore + 1);
+    this.rivalNameText?.setText(rival.name);
+    fitText(this.rivalNameText!, 200, 17, 11);
+    this.rivalGapText?.setText(`${answersNeeded} answer${answersNeeded === 1 ? '' : 's'} to pass`);
+  }
+
+  private updateRaceTime(remaining: number, total: number): void {
+    const elapsedRatio = Phaser.Math.Clamp(1 - remaining / total, 0, 1);
+    const finalSprint = remaining <= 10_000 && remaining > 0;
+    this.setFinalSprint(finalSprint);
+
+    if (finalSprint) {
+      this.checkpointText?.setText('FINAL SPRINT • FINISH LINE AHEAD').setColor('#ffd84d');
+    } else if (elapsedRatio < 1 / 3) {
+      this.checkpointText?.setText('CHECKPOINT 1 / 3').setColor('#9fc4ff');
+    } else if (elapsedRatio < 2 / 3) {
+      this.checkpointText?.setText('CHECKPOINT 2 / 3').setColor('#7eeaff');
+    } else {
+      this.checkpointText?.setText('CHECKPOINT 3 / 3 • FINAL LEG').setColor('#ff9cdd');
+    }
+  }
+
+  private setFinalSprint(active: boolean): void {
+    if (this.finalSprintActive === active) return;
+    this.finalSprintActive = active;
+    this.finishLine?.setVisible(active);
+    if (!this.raceEventActive && this.eventBannerBg && this.eventBannerText) {
+      this.eventBannerBg.setFillStyle(active ? COLORS.orange : 0x164bb8, 0.96);
+      this.eventBannerText.setText(active ? 'FINAL 10 — SPRINT FOR THE LINE!' : 'RACE IN PROGRESS');
+    }
+    if (active && this.eventBanner) {
+      this.tweens.add({
+        targets: this.eventBanner,
+        scaleX: 1.035,
+        scaleY: 1.08,
+        duration: 420,
+        yoyo: true,
+        repeat: -1
+      });
+    } else if (this.eventBanner) {
+      this.tweens.killTweensOf(this.eventBanner);
+      this.eventBanner.setScale(1);
+    }
+  }
+
+  private showRaceEvent(message: string, color: number): void {
+    if (!this.eventBannerBg || !this.eventBannerText) return;
+    this.raceEventTimer?.remove(false);
+    this.raceEventActive = true;
+    this.eventBannerBg.setFillStyle(color, 0.98);
+    this.eventBannerText.setText(message);
+    this.eventBanner?.setScale(1);
+    this.tweens.add({ targets: this.eventBanner, scaleX: 1.04, scaleY: 1.12, duration: 130, yoyo: true });
+    this.raceEventTimer = this.time.delayedCall(1200, () => {
+      this.raceEventActive = false;
+      this.eventBannerBg?.setFillStyle(this.finalSprintActive ? COLORS.orange : 0x164bb8, 0.96);
+      this.eventBannerText?.setText(this.finalSprintActive ? 'FINAL 10 — SPRINT FOR THE LINE!' : 'RACE IN PROGRESS');
+    });
+  }
+
+  private clearRaceVisuals(): void {
+    for (const visual of this.raceVisuals.values()) visual.container.destroy(true);
+    this.raceVisuals.clear();
+  }
+
+  private ordinal(value: number): string {
+    const n = value % 100;
+    const suffix = n >= 11 && n <= 13
+      ? 'th'
+      : value % 10 === 1
+        ? 'st'
+        : value % 10 === 2
+          ? 'nd'
+          : value % 10 === 3
+            ? 'rd'
+            : 'th';
+    return `${value}${suffix}`;
   }
 
   private renderCountdown(seconds: number): void {
@@ -281,55 +760,9 @@ export class GameScene extends BaseScene {
         fontFamily: 'Arial Black', fontSize: '20px', color: '#ffffff',
         align: 'center', lineSpacing: 10, wordWrap: { width: 590 }
       }).setOrigin(0.5);
-    const hint = this.add.text(420, 515, 'Watch the live class race while you wait!', {
+    const hint = this.add.text(420, 515, 'Watch the live neon race while you wait!', {
       fontFamily: 'Arial Black', fontSize: '17px', color: '#7eeaff'
     }).setOrigin(0.5);
     this.spectatorLayer = this.add.container(0, 0, [blocker, icon, title, message, hint]).setDepth(500);
-  }
-
-  private renderTracker(state: RoomSnapshot): void {
-    this.trackerLayer?.destroy(true);
-    const ranked = state.players
-      .filter((p) => !p.waitingForNextRound)
-      .sort((a, b) => b.roundScore - a.roundScore || b.totalScore - a.totalScore || a.name.localeCompare(b.name));
-    const myIndex = ranked.findIndex((p) => p.id === net.playerId);
-    const start = myIndex >= 0
-      ? Math.max(0, Math.min(Math.max(0, ranked.length - 5), myIndex - 2))
-      : 0;
-    const visible = ranked.slice(start, start + 5);
-    const children: Phaser.GameObjects.GameObject[] = [];
-
-    const trackerSummary = myIndex >= 0
-      ? `${myIndex} ahead • ${Math.max(0, ranked.length - myIndex - 1)} behind`
-      : `Spectating • ${ranked.length} active racer${ranked.length === 1 ? '' : 's'}`;
-    children.push(this.add.text(1030, 205, trackerSummary, {
-      fontFamily: 'Arial Black', fontSize: '16px', color: '#ffd84d'
-    }).setOrigin(0.5));
-
-    visible.forEach((p, i) => {
-      const rank = start + i + 1;
-      const y = 252 + i * 78;
-      const mine = p.id === net.playerId;
-      const color = PLAYER_COLORS[p.colorIndex % PLAYER_COLORS.length];
-
-      const row = this.add.rectangle(1030, y, 360, 62, mine ? color : 0x173671, mine ? 0.96 : 0.82)
-        .setStrokeStyle(mine ? 4 : 2, mine ? 0xffd84d : 0x5f8de5, 1);
-      const avatar = this.add.circle(876, y, 20, color).setStrokeStyle(2, 0xffffff, 0.9);
-      const initial = this.add.text(876, y, p.name.charAt(0).toUpperCase(), {
-        fontFamily: 'Arial Black', fontSize: '18px', color: '#071943'
-      }).setOrigin(0.5);
-      const name = this.add.text(906, y - 9, `${rank}. ${p.name}`, {
-        fontFamily: 'Arial Black', fontSize: mine ? '18px' : '16px',
-        color: mine ? '#071943' : '#ffffff'
-      }).setOrigin(0, 0.5);
-      fitText(name, 205, mine ? 18 : 16, 11);
-      const score = this.add.text(1198, y + 12, `${p.roundScore}`, {
-        fontFamily: 'Arial Black', fontSize: '24px', color: mine ? '#071943' : '#ffd84d'
-      }).setOrigin(1, 0.5);
-
-      children.push(row, avatar, initial, name, score);
-    });
-
-    this.trackerLayer = this.add.container(0, 0, children);
   }
 }

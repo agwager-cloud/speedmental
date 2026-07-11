@@ -84,15 +84,17 @@ export abstract class BaseScene extends Phaser.Scene {
   }
 
 
-  protected createRoomCodeBadge(x: number, y: number, width = 150): Phaser.GameObjects.Container {
+  protected createRoomCodeBadge(x: number, y: number, width = 205): Phaser.GameObjects.Container {
     const code = this.snapshot?.roomCode || net.roomCode || '-----';
-    const shadow = this.add.rectangle(0, 4, width, 34, 0x000000, 0.28);
-    const bg = this.add.rectangle(0, 0, width, 34, 0x102f72, 0.96)
-      .setStrokeStyle(2, COLORS.cyan, 0.9);
+    const height = 44;
+    const shadow = this.add.rectangle(0, 5, width, height, 0x000000, 0.3);
+    const bg = this.add.rectangle(0, 0, width, height, 0x102f72, 0.98)
+      .setStrokeStyle(3, COLORS.cyan, 0.96);
     const text = this.add.text(0, 0, `ROOM ${code}`, {
-      fontFamily: 'Arial Black', fontSize: '15px', color: '#ffd84d',
-      stroke: '#071943', strokeThickness: 3
+      fontFamily: 'Arial Black', fontSize: '20px', color: '#ffd84d',
+      stroke: '#071943', strokeThickness: 4
     }).setOrigin(0.5);
+    fitText(text, width - 18, 20, 15);
     return this.add.container(x, y, [shadow, bg, text]).setDepth(950);
   }
 
@@ -100,22 +102,31 @@ export abstract class BaseScene extends Phaser.Scene {
     this.ensureBackgroundMusic();
     if (this.topBar) this.topBar.destroy(true);
     const items: Phaser.GameObjects.GameObject[] = [];
-    const sound = addButton(this, 1188, 38, 150, 46, this.muted ? '🔇 SOUND' : '🔊 SOUND', () => {
+
+    // Keep the host controls inside a dedicated top-right strip. The previous
+    // wider buttons began around x=707 and sat over scene headings, score text
+    // and room-code badges. These compact controls start at x=795 and finish
+    // safely inside the 1280px canvas.
+    const sound = addButton(this, 1206, 38, 132, 46, this.muted ? '🔇 SOUND' : '🔊 SOUND', () => {
       this.muted = !this.muted;
       localStorage.setItem('speedmental_muted', this.muted ? '1' : '0');
       this.sound.mute = this.muted;
       if (!this.muted) this.ensureBackgroundMusic();
       const t = sound.getData('labelText') as Phaser.GameObjects.Text;
       t.setText(this.muted ? '🔇 SOUND' : '🔊 SOUND');
-    }, 0x23499c, 17);
+    }, 0x23499c, 14);
     items.push(sound);
     if (net.isHost && net.playerId) {
-      const startOver = addButton(this, 802, 38, 190, 46, '↻ START OVER', () => this.toggleStartOverOverlay(), COLORS.orange, 15);
+      const startOver = addButton(this, 880, 38, 170, 46, '↻ START OVER', () => this.toggleStartOverOverlay(), COLORS.orange, 14);
       items.push(startOver);
-      const manage = addButton(this, 1007, 38, 190, 46, '👥 MANAGE', () => this.toggleManageOverlay(), COLORS.purple, 17);
+      const manage = addButton(this, 1055, 38, 160, 46, '👥 MANAGE', () => this.toggleManageOverlay(), COLORS.purple, 15);
       items.push(manage);
     }
     this.topBar = this.add.container(0, 0, items).setDepth(1000);
+  }
+
+  protected hasBlockingOverlay(): boolean {
+    return Boolean(this.manageOverlay || this.startOverOverlay);
   }
 
   protected ensureBackgroundMusic(): void {

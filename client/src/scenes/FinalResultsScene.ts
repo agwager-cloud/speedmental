@@ -14,8 +14,8 @@ export class FinalResultsScene extends BaseScene {
 
     // The title is deliberately left-aligned within the available top space so
     // it cannot sit underneath the Manage and Sound controls.
-    addGlowTitle(this, 'SPEED MENTAL CHAMPIONS', 360, 42, 34);
-    this.createRoomCodeBadge(815, 36, 160);
+    addGlowTitle(this, 'SPEED MENTAL CHAMPIONS', 340, 42, 31);
+    this.createRoomCodeBadge(690, 38, 200);
     this.createTopControls();
     this.bindNetwork();
     if (this.snapshot) this.onState(this.snapshot);
@@ -59,7 +59,7 @@ export class FinalResultsScene extends BaseScene {
         children.push(this.add.text(x, y, `${index + 1}.`, {
           fontFamily: 'Arial Black', fontSize: '17px', color: '#ffd84d'
         }).setOrigin(0, 0.5));
-        const name = this.add.text(x + 38, y, p.name, {
+        const name = this.add.text(x + 38, y, `${p.name}${p.isBot ? ' [BOT]' : ''}`, {
           fontFamily: 'Arial Black', fontSize: '16px', color: '#ffffff'
         }).setOrigin(0, 0.5);
         fitText(name, 155, 16, 11);
@@ -96,7 +96,7 @@ export class FinalResultsScene extends BaseScene {
         children.push(this.add.rectangle(900, y, 390, 31,
           mine ? PLAYER_COLORS[p.colorIndex % PLAYER_COLORS.length] : 0x173671,
           mine ? 0.96 : 0.8));
-        const name = this.add.text(720, y, `${index + 1}. ${p.name}`, {
+        const name = this.add.text(720, y, `${index + 1}. ${p.name}${p.isBot ? ' [BOT]' : ''}`, {
           fontFamily: 'Arial Black', fontSize: '16px', color: mine ? '#071943' : '#ffffff'
         }).setOrigin(0, 0.5);
         fitText(name, 285, 16, 11);

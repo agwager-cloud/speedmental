@@ -1,23 +1,32 @@
 export type Phase = 'lobby' | 'countdown' | 'playing' | 'roundResults' | 'finalResults';
 export type Difficulty = 'foundation' | 'standard' | 'challenge';
+export type TestBotCount = 0 | 5 | 10 | 20;
 
 export interface GameSettings {
   durationSeconds: number;
   difficulty: Difficulty;
   multiplicationMax: 10 | 12;
   allowNegatives: boolean;
+  testBotCount: TestBotCount;
 }
 
 export interface PlayerSummary {
   id: string;
   name: string;
   isHost: boolean;
+  isBot: boolean;
   connected: boolean;
   colorIndex: number;
   roundScore: number;
   totalScore: number;
   roundScores: number[];
   waitingForNextRound: boolean;
+  currentStreak: number;
+  bestStreak: number;
+  roundOvertakes: number;
+  roundAttempts: number;
+  personalBestRoundScore: number;
+  beatPersonalBest: boolean;
 }
 
 export interface QuestionView {
@@ -42,7 +51,19 @@ export interface RoomSnapshot {
 export type ServerMessage =
   | { type: 'welcome'; playerId: string; sessionToken: string; roomCode: string; isHost: boolean; serverNow: number }
   | { type: 'state'; state: RoomSnapshot }
-  | { type: 'input_result'; status: 'prefix' | 'correct' | 'incorrect'; input: string; roundScore: number; totalScore: number; question?: QuestionView; serverNow: number }
+  | {
+      type: 'input_result';
+      status: 'prefix' | 'correct' | 'incorrect';
+      input: string;
+      roundScore: number;
+      totalScore: number;
+      currentStreak: number;
+      bestStreak: number;
+      roundOvertakes: number;
+      roundAttempts: number;
+      question?: QuestionView;
+      serverNow: number;
+    }
   | { type: 'error'; message: string }
   | { type: 'kicked'; message: string };
 

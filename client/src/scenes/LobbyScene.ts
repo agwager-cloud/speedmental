@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { net } from '../net/NetClient';
-import type { Difficulty, GameSettings, RoomSnapshot } from '../types';
+import type { Difficulty, GameSettings, RoomSnapshot, TestBotCount } from '../types';
 import { addButton, addGlowTitle, addPanel, COLORS, fitText, PLAYER_COLORS } from '../ui/theme';
 
 export class LobbyScene extends BaseScene {
@@ -14,12 +14,11 @@ export class LobbyScene extends BaseScene {
   create(): void {
     this.drawArcadeBackground();
 
-    addGlowTitle(this, 'SPEED MENTAL LOBBY', 470, 45, 40);
-    this.add.text(54, 82, `ROOM ${net.roomCode}`, {
-      fontFamily: 'Arial Black', fontSize: '24px', color: '#ffd84d'
-    });
-    this.countText = this.add.text(912, 82, '0 / 40', {
-      fontFamily: 'Arial Black', fontSize: '22px', color: '#ffffff'
+    addGlowTitle(this, 'SPEED MENTAL LOBBY', 340, 42, 34);
+    this.createRoomCodeBadge(685, 38, 200);
+    this.countText = this.add.text(930, 82, '0 / 40', {
+      fontFamily: 'Arial Black', fontSize: '16px', color: '#ffffff',
+      stroke: '#071943', strokeThickness: 4
     }).setOrigin(1, 0);
 
     addPanel(this, 480, 392, 900, 572, 0.82);
@@ -39,7 +38,15 @@ export class LobbyScene extends BaseScene {
   private renderPlayers(state: RoomSnapshot): void {
     this.playerLayer?.destroy(true);
     const children: Phaser.GameObjects.GameObject[] = [];
-    this.countText?.setText(`${state.players.length} / 40`);
+    const humans = state.players.filter((p) => !p.isBot);
+    const bots = state.players.filter((p) => p.isBot);
+    const orderedPlayers = [...humans, ...bots];
+    this.countText?.setText(
+      bots.length > 0
+        ? `${humans.length} HUMAN${humans.length === 1 ? '' : 'S'} • ${bots.length} TEST BOTS • ${state.players.length}/40`
+        : `${humans.length} / 40 PLAYERS`
+    );
+    if (this.countText) fitText(this.countText, 365, 16, 11);
 
     const cardWidth = 96;
     const cardHeight = 76;
@@ -48,7 +55,7 @@ export class LobbyScene extends BaseScene {
     const columnStep = 109;
     const rowStep = 99;
 
-    state.players.forEach((p, index) => {
+    orderedPlayers.forEach((p, index) => {
       const col = index % 8;
       const row = Math.floor(index / 8);
       const x = startX + col * columnStep;
@@ -56,12 +63,12 @@ export class LobbyScene extends BaseScene {
       const color = PLAYER_COLORS[p.colorIndex % PLAYER_COLORS.length];
 
       const shadow = this.add.rectangle(x + 3, y + 5, cardWidth, cardHeight, 0x000000, 0.25).setOrigin(0);
-      const card = this.add.rectangle(x, y, cardWidth, cardHeight, color, 0.94)
+      const card = this.add.rectangle(x, y, cardWidth, cardHeight, color, p.isBot ? 0.82 : 0.94)
         .setOrigin(0)
-        .setStrokeStyle(3, 0xffffff, 0.82);
+        .setStrokeStyle(3, p.isBot ? COLORS.yellow : 0xffffff, 0.88);
       const initial = this.add.circle(x + cardWidth / 2, y + 24, 17, 0x071943, 0.88);
-      const letter = this.add.text(x + cardWidth / 2, y + 24, p.name.charAt(0).toUpperCase(), {
-        fontFamily: 'Arial Black', fontSize: '20px', color: '#ffffff'
+      const letter = this.add.text(x + cardWidth / 2, y + 24, p.isBot ? '⚡' : p.name.charAt(0).toUpperCase(), {
+        fontFamily: 'Arial Black', fontSize: p.isBot ? '16px' : '20px', color: '#ffffff'
       }).setOrigin(0.5);
       const name = this.add.text(x + cardWidth / 2, y + 57, p.name, {
         fontFamily: 'Arial Black', fontSize: '14px', color: '#071943', align: 'center'
@@ -75,9 +82,15 @@ export class LobbyScene extends BaseScene {
           backgroundColor: '#ff7a1a', padding: { x: 4, y: 2 }
         }));
       }
+      if (p.isBot) {
+        children.push(this.add.text(x + cardWidth - 5, y + 4, 'BOT', {
+          fontFamily: 'Arial Black', fontSize: '8px', color: '#071943',
+          backgroundColor: '#ffd84d', padding: { x: 4, y: 2 }
+        }).setOrigin(1, 0));
+      }
     });
 
-    for (let i = state.players.length; i < 40; i += 1) {
+    for (let i = orderedPlayers.length; i < 40; i += 1) {
       const col = i % 8;
       const row = Math.floor(i / 8);
       const x = startX + col * columnStep;
@@ -94,7 +107,7 @@ export class LobbyScene extends BaseScene {
     this.settingsLayer?.destroy(true);
     const children: Phaser.GameObjects.GameObject[] = [];
 
-    children.push(this.add.text(1100, 119, 'HOST SETTINGS', {
+    children.push(this.add.text(1100, 112, 'HOST SETTINGS', {
       fontFamily: 'Arial Black', fontSize: '23px', color: '#ffffff'
     }).setOrigin(0.5));
 
@@ -112,24 +125,29 @@ export class LobbyScene extends BaseScene {
         label: 'Negative numbers',
         value: state.settings.allowNegatives ? 'Enabled' : 'Positive only',
         index: 3
+      },
+      {
+        label: 'Test racers',
+        value: state.settings.testBotCount === 0 ? 'Off' : `${state.settings.testBotCount} varied-speed bots`,
+        index: 4
       }
     ];
 
     rows.forEach((row, position) => {
-      const y = 158 + position * 70;
+      const y = 143 + position * 57;
       children.push(this.add.text(965, y, row.label, {
-        fontFamily: 'Arial Black', fontSize: '14px', color: '#80eaff'
+        fontFamily: 'Arial Black', fontSize: '13px', color: row.index === 4 ? '#ffd84d' : '#80eaff'
       }));
-      const valueText = this.add.text(965, y + 25, row.value, {
-        fontFamily: 'Arial Black', fontSize: '17px', color: '#ffffff'
+      const valueText = this.add.text(965, y + 21, row.value, {
+        fontFamily: 'Arial Black', fontSize: row.index === 4 ? '14px' : '16px', color: '#ffffff'
       });
-      fitText(valueText, 158, 17, 12);
+      fitText(valueText, 158, row.index === 4 ? 14 : 16, 11);
       children.push(valueText);
 
       if (!net.isHost) return;
 
       if (row.index === 2 && state.settings.difficulty === 'foundation') {
-        children.push(this.add.text(1200, y + 27, 'FIXED', {
+        children.push(this.add.text(1200, y + 22, 'FIXED', {
           fontFamily: 'Arial Black', fontSize: '12px', color: '#ffd84d',
           backgroundColor: '#18366f', padding: { x: 12, y: 8 }
         }).setOrigin(0.5));
@@ -137,47 +155,66 @@ export class LobbyScene extends BaseScene {
         children.push(addButton(
           this,
           1200,
-          y + 27,
+          y + 22,
           96,
-          36,
+          34,
           state.settings.allowNegatives ? 'ON' : 'OFF',
           () => this.cycleSetting(row.index, state.settings),
           state.settings.allowNegatives ? COLORS.green : COLORS.red,
-          14
+          13
+        ));
+      } else if (row.index === 4) {
+        children.push(addButton(
+          this,
+          1200,
+          y + 22,
+          96,
+          34,
+          state.settings.testBotCount === 0 ? 'ADD' : 'CHANGE',
+          () => this.cycleSetting(row.index, state.settings),
+          state.settings.testBotCount === 0 ? COLORS.orange : COLORS.purple,
+          11
         ));
       } else {
         children.push(addButton(
           this,
           1200,
-          y + 27,
+          y + 22,
           96,
-          36,
+          34,
           'CHANGE',
           () => this.cycleSetting(row.index, state.settings),
           COLORS.purple,
-          12
+          11
         ));
       }
     });
 
-    children.push(this.add.text(1100, 438, 'ROUND ORDER', {
+    children.push(this.add.text(1100, 442, 'ROUND ORDER', {
       fontFamily: 'Arial Black', fontSize: '14px', color: '#ffffff'
     }).setOrigin(0.5));
 
     const rounds = ['1  ADDITION', '2  SUBTRACTION', '3  MULTIPLICATION', '4  DIVISION'];
     rounds.forEach((round, index) => {
-      children.push(this.add.text(984, 463 + index * 29, round, {
-        fontFamily: 'Arial Black', fontSize: '14px',
+      children.push(this.add.text(984, 466 + index * 25, round, {
+        fontFamily: 'Arial Black', fontSize: '13px',
         color: ['#49d6ff', '#ffc94a', '#ff6fae', '#52e58a'][index]
       }));
     });
 
-    children.push(this.add.text(1100, 589, state.settings.allowNegatives
+    children.push(this.add.text(1100, 576, state.settings.allowNegatives
       ? 'Negative answers: press − first'
       : 'All questions use positive answers', {
-      fontFamily: 'Arial Black', fontSize: '11px', color: '#a9c8ff',
+      fontFamily: 'Arial Black', fontSize: '10px', color: '#a9c8ff',
       align: 'center', wordWrap: { width: 270 }
     }).setOrigin(0.5));
+
+    if (state.settings.testBotCount > 0) {
+      children.push(this.add.text(1100, 597, 'TEST MODE • Bots are marked and default to OFF', {
+        fontFamily: 'Arial Black', fontSize: '9px', color: '#ffd84d',
+        align: 'center', wordWrap: { width: 275 }
+      }).setOrigin(0.5));
+    }
 
     if (net.isHost) {
       children.push(addButton(this, 1100, 648, 252, 54, 'START ROUND 1',
@@ -206,8 +243,11 @@ export class LobbyScene extends BaseScene {
       next.difficulty = values[(values.indexOf(current.difficulty) + 1) % values.length];
     } else if (index === 2) {
       next.multiplicationMax = current.multiplicationMax === 10 ? 12 : 10;
-    } else {
+    } else if (index === 3) {
       next.allowNegatives = !current.allowNegatives;
+    } else {
+      const values: TestBotCount[] = [0, 5, 10, 20];
+      next.testBotCount = values[(values.indexOf(current.testBotCount) + 1) % values.length];
     }
     net.send({ type: 'update_settings', settings: next });
   }

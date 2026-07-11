@@ -1,12 +1,26 @@
 import { createServer } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import type { ClientMessage, GameSettings, Player, Question, Room } from './types.js';
+import type { ClientMessage, GameSettings, Player, Question, Room, TestBotCount } from './types.js';
 
 const PORT = Number(process.env.PORT ?? 2567);
 const rooms = new Map<string, Room>();
 const socketPlayer = new Map<WebSocket, { roomCode: string; playerId: string }>();
 const operations = ['Addition', 'Subtraction', 'Multiplication', 'Division'];
+const BOT_COUNTS: TestBotCount[] = [0, 5, 10, 20];
+const BOT_NAMES = [
+  'Bot Bolt', 'Bot Nova', 'Bot Dash', 'Bot Pixel', 'Bot Comet',
+  'Bot Turbo', 'Bot Flash', 'Bot Rocket', 'Bot Zoom', 'Bot Spark',
+  'Bot Drift', 'Bot Nitro', 'Bot Vortex', 'Bot Sonic', 'Bot Blaze',
+  'Bot Orbit', 'Bot Racer', 'Bot Jet', 'Bot Swift', 'Bot Neon'
+];
+const BOT_PROFILES = [
+  { minDelay: 1350, maxDelay: 2100, accuracy: 0.96 },
+  { minDelay: 1750, maxDelay: 2700, accuracy: 0.94 },
+  { minDelay: 2350, maxDelay: 3600, accuracy: 0.92 },
+  { minDelay: 3150, maxDelay: 4700, accuracy: 0.89 },
+  { minDelay: 4200, maxDelay: 6200, accuracy: 0.86 }
+];
 
 const httpServer = createServer((_req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
@@ -40,6 +54,7 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
   if (msg.type === 'update_settings') {
     if (!player.isHost || room.phase !== 'lobby') return;
     room.settings = sanitiseSettings(msg.settings);
+    syncTestBots(room);
     return broadcastState(room);
   }
   if (msg.type === 'start_game') {
@@ -75,6 +90,10 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
       target.socket.close();
     }
     room.players.delete(target.id);
+    if (target.isBot) {
+      room.settings.testBotCount = fitBotCount(room.settings.testBotCount, currentBotCount(room));
+      syncTestBots(room);
+    }
     return broadcastState(room);
   }
 }
@@ -91,7 +110,8 @@ function hostRoom(ws: WebSocket, rawName: string): void {
       durationSeconds: 60,
       difficulty: 'standard',
       multiplicationMax: 10,
-      allowNegatives: false
+      allowNegatives: false,
+      testBotCount: 0
     },
     players: new Map(),
     roundStartAt: null,
@@ -99,7 +119,7 @@ function hostRoom(ws: WebSocket, rawName: string): void {
     emptySince: null
   };
   rooms.set(code, room);
-  const player = createPlayer(name, true, 0, ws, false);
+  const player = createPlayer(name, true, 0, ws, false, false, 0);
   room.players.set(player.id, player);
   socketPlayer.set(ws, { roomCode: code, playerId: player.id });
   welcome(ws, player, room);
@@ -109,7 +129,6 @@ function hostRoom(ws: WebSocket, rawName: string): void {
 function joinRoom(ws: WebSocket, rawName: string, roomCode: string): void {
   const room = rooms.get(roomCode);
   if (!room) return error(ws, 'Room not found. Check the 5-digit code.');
-  if (room.players.size >= 40) return error(ws, 'This room is full.');
   if (room.phase === 'finalResults') return error(ws, 'This game has finished. Ask the host to return to the lobby.');
 
   const name = sanitiseName(rawName);
@@ -118,8 +137,11 @@ function joinRoom(ws: WebSocket, rawName: string, roomCode: string): void {
     return error(ws, 'That name is already being used in this room.');
   }
 
+  makeSpaceForHuman(room);
+  if (room.players.size >= 40) return error(ws, 'This room is full.');
+
   const waitingForNextRound = room.phase !== 'lobby';
-  const player = createPlayer(name, false, room.players.size, ws, waitingForNextRound);
+  const player = createPlayer(name, false, room.players.size, ws, waitingForNextRound, false, 0);
   room.players.set(player.id, player);
   socketPlayer.set(ws, { roomCode, playerId: player.id });
   welcome(ws, player, room);
@@ -129,7 +151,9 @@ function joinRoom(ws: WebSocket, rawName: string, roomCode: string): void {
 function resume(ws: WebSocket, roomCode: string, playerId: string, sessionToken: string): void {
   const room = rooms.get(roomCode);
   const player = room?.players.get(playerId);
-  if (!room || !player || player.sessionToken !== sessionToken) return error(ws, 'Resume session was not found.');
+  if (!room || !player || player.isBot || player.sessionToken !== sessionToken) {
+    return error(ws, 'Resume session was not found.');
+  }
   player.socket = ws;
   player.connected = true;
   room.emptySince = null;
@@ -142,15 +166,18 @@ function createPlayer(
   name: string,
   isHost: boolean,
   colorIndex: number,
-  socket: WebSocket,
-  waitingForNextRound: boolean
+  socket: WebSocket | null,
+  waitingForNextRound: boolean,
+  isBot: boolean,
+  botProfileIndex: number
 ): Player {
   return {
     id: randomUUID(),
     sessionToken: randomBytes(18).toString('hex'),
     name,
     isHost,
-    connected: true,
+    isBot,
+    connected: isBot || socket !== null,
     colorIndex: colorIndex % 10,
     roundScore: 0,
     totalScore: 0,
@@ -159,12 +186,21 @@ function createPlayer(
     lastQuestionText: '',
     socket,
     joinedAt: Date.now(),
-    waitingForNextRound
+    waitingForNextRound,
+    currentStreak: 0,
+    bestStreak: 0,
+    roundOvertakes: 0,
+    roundAttempts: 0,
+    personalBestRoundScore: 0,
+    beatPersonalBest: false,
+    botProfileIndex,
+    nextBotAnswerAt: null
   };
 }
 
 function handleAttempt(room: Room, player: Player, rawInput: string): void {
   if (
+    player.isBot ||
     room.phase !== 'playing' ||
     player.waitingForNextRound ||
     !player.question ||
@@ -175,16 +211,14 @@ function handleAttempt(room: Room, player: Player, rawInput: string): void {
   const raw = String(rawInput ?? '').trim().replaceAll('−', '-');
   const answer = player.question.answer;
 
-  // Inputs must be either digits or a single leading minus sign. A minus sign
-  // entered after a digit (for example "4-") is deliberately rejected so the
-  // keypad teaches the correct order for negative answers.
   if (!raw || raw.length > 7 || !/^-?\d*$/.test(raw)) {
+    player.roundAttempts += 1;
+    player.currentStreak = 0;
     return sendInputResult(player, 'incorrect', raw);
   }
 
   if (raw === answer) {
-    player.roundScore += 1;
-    player.totalScore += 1;
+    scoreCorrectAnswer(room, player);
     player.question = createQuestion(room, player);
     if (player.socket) send(player.socket, {
       type: 'input_result',
@@ -192,6 +226,10 @@ function handleAttempt(room: Room, player: Player, rawInput: string): void {
       input: raw,
       roundScore: player.roundScore,
       totalScore: player.totalScore,
+      currentStreak: player.currentStreak,
+      bestStreak: player.bestStreak,
+      roundOvertakes: player.roundOvertakes,
+      roundAttempts: player.roundAttempts,
       question: questionView(player.question),
       serverNow: Date.now()
     });
@@ -200,11 +238,27 @@ function handleAttempt(room: Room, player: Player, rawInput: string): void {
   }
 
   if (raw === '-') {
-    return sendInputResult(player, answer.startsWith('-') ? 'prefix' : 'incorrect', raw);
+    if (answer.startsWith('-')) return sendInputResult(player, 'prefix', raw);
+    player.roundAttempts += 1;
+    player.currentStreak = 0;
+    return sendInputResult(player, 'incorrect', raw);
   }
 
   if (answer.startsWith(raw)) return sendInputResult(player, 'prefix', raw);
+  player.roundAttempts += 1;
+  player.currentStreak = 0;
   return sendInputResult(player, 'incorrect', raw);
+}
+
+function scoreCorrectAnswer(room: Room, player: Player): void {
+  const before = calculateRank(room, player);
+  player.roundAttempts += 1;
+  player.currentStreak += 1;
+  player.bestStreak = Math.max(player.bestStreak, player.currentStreak);
+  player.roundScore += 1;
+  player.totalScore += 1;
+  const after = calculateRank(room, player);
+  player.roundOvertakes += Math.max(0, before - after);
 }
 
 function sendInputResult(player: Player, status: 'prefix' | 'incorrect', input: string): void {
@@ -215,8 +269,24 @@ function sendInputResult(player: Player, status: 'prefix' | 'incorrect', input: 
     input,
     roundScore: player.roundScore,
     totalScore: player.totalScore,
+    currentStreak: player.currentStreak,
+    bestStreak: player.bestStreak,
+    roundOvertakes: player.roundOvertakes,
+    roundAttempts: player.roundAttempts,
     serverNow: Date.now()
   });
+}
+
+function calculateRank(room: Room, player: Player): number {
+  const ranked = [...room.players.values()]
+    .filter((p) => !p.waitingForNextRound)
+    .sort(compareRoundPlayers);
+  const index = ranked.findIndex((p) => p.id === player.id);
+  return index < 0 ? ranked.length + 1 : index + 1;
+}
+
+function compareRoundPlayers(a: Player, b: Player): number {
+  return b.roundScore - a.roundScore || b.totalScore - a.totalScore || a.name.localeCompare(b.name);
 }
 
 function resetAndStart(room: Room): void {
@@ -228,6 +298,7 @@ function resetAndStart(room: Room): void {
     p.question = null;
     p.lastQuestionText = '';
     p.waitingForNextRound = false;
+    resetRoundStats(p);
   }
   startRound(room);
 }
@@ -239,9 +310,19 @@ function startRound(room: Room): void {
   for (const p of room.players.values()) {
     p.roundScore = 0;
     p.waitingForNextRound = false;
+    resetRoundStats(p);
     p.question = createQuestion(room, p);
+    p.nextBotAnswerAt = p.isBot ? room.roundStartAt + nextBotDelay(p) : null;
   }
   broadcastState(room);
+}
+
+function resetRoundStats(player: Player): void {
+  player.currentStreak = 0;
+  player.bestStreak = 0;
+  player.roundOvertakes = 0;
+  player.roundAttempts = 0;
+  player.beatPersonalBest = false;
 }
 
 function finishRound(room: Room): void {
@@ -251,7 +332,12 @@ function finishRound(room: Room): void {
   room.roundEndAt = null;
   for (const p of room.players.values()) {
     p.roundScores[room.roundIndex] = p.waitingForNextRound ? 0 : p.roundScore;
+    if (!p.waitingForNextRound) {
+      p.beatPersonalBest = p.roundScore > p.personalBestRoundScore;
+      p.personalBestRoundScore = Math.max(p.personalBestRoundScore, p.roundScore);
+    }
     p.question = null;
+    p.nextBotAnswerAt = null;
   }
   broadcastState(room);
 }
@@ -275,6 +361,8 @@ function resetToLobby(room: Room): void {
     p.question = null;
     p.lastQuestionText = '';
     p.waitingForNextRound = false;
+    p.nextBotAnswerAt = null;
+    resetRoundStats(p);
   }
 }
 
@@ -292,6 +380,80 @@ function closeRoom(room: Room): void {
     player.socket = null;
   }
   rooms.delete(room.code);
+}
+
+function syncTestBots(room: Room): void {
+  const humanCount = [...room.players.values()].filter((p) => !p.isBot).length;
+  room.settings.testBotCount = fitBotCount(room.settings.testBotCount, 40 - humanCount);
+
+  const bots = [...room.players.values()].filter((p) => p.isBot);
+  while (bots.length > room.settings.testBotCount) {
+    const bot = bots.pop();
+    if (bot) room.players.delete(bot.id);
+  }
+
+  while (bots.length < room.settings.testBotCount) {
+    const index = bots.length;
+    const usedNames = new Set([...room.players.values()].map((p) => p.name));
+    const base = BOT_NAMES[index % BOT_NAMES.length];
+    let name = base;
+    let suffix = 2;
+    while (usedNames.has(name)) name = `${base.slice(0, 13)} ${suffix++}`;
+    const bot = createPlayer(name, false, room.players.size, null, false, true, index % BOT_PROFILES.length);
+    room.players.set(bot.id, bot);
+    bots.push(bot);
+  }
+}
+
+function makeSpaceForHuman(room: Room): void {
+  const humanCountAfterJoin = [...room.players.values()].filter((p) => !p.isBot).length + 1;
+  const fitted = fitBotCount(room.settings.testBotCount, 40 - humanCountAfterJoin);
+  if (fitted === room.settings.testBotCount) return;
+  room.settings.testBotCount = fitted;
+  syncTestBots(room);
+}
+
+function fitBotCount(requested: TestBotCount, capacity: number): TestBotCount {
+  const limit = Math.max(0, capacity);
+  return [...BOT_COUNTS].reverse().find((value) => value <= requested && value <= limit) ?? 0;
+}
+
+function currentBotCount(room: Room): number {
+  return [...room.players.values()].filter((p) => p.isBot).length;
+}
+
+function nextBotDelay(player: Player): number {
+  const profile = BOT_PROFILES[player.botProfileIndex % BOT_PROFILES.length];
+  return rand(profile.minDelay, profile.maxDelay);
+}
+
+function processBots(room: Room, now: number): boolean {
+  if (room.phase !== 'playing' || !room.roundEndAt || now >= room.roundEndAt) return false;
+  let changed = false;
+
+  for (const bot of room.players.values()) {
+    if (!bot.isBot || bot.waitingForNextRound || !bot.question) continue;
+    if (!bot.nextBotAnswerAt || now < bot.nextBotAnswerAt) continue;
+
+    const profile = BOT_PROFILES[bot.botProfileIndex % BOT_PROFILES.length];
+    bot.roundAttempts += 1;
+    if (Math.random() <= profile.accuracy) {
+      const before = calculateRank(room, bot);
+      bot.currentStreak += 1;
+      bot.bestStreak = Math.max(bot.bestStreak, bot.currentStreak);
+      bot.roundScore += 1;
+      bot.totalScore += 1;
+      const after = calculateRank(room, bot);
+      bot.roundOvertakes += Math.max(0, before - after);
+      bot.question = createQuestion(room, bot);
+    } else {
+      bot.currentStreak = 0;
+    }
+    bot.nextBotAnswerAt = now + nextBotDelay(bot);
+    changed = true;
+  }
+
+  return changed;
 }
 
 function createQuestion(room: Room, player: Player): Question {
@@ -313,7 +475,6 @@ function createQuestion(room: Room, player: Player): Question {
       const minimum = diff === 'challenge' ? 5 : 0;
       a = rand(minimum, limit);
       b = rand(minimum, limit);
-
       if (useNegativeQuestion) {
         if (Math.random() < 0.5) a = -rand(1, limit);
         else b = -rand(1, limit);
@@ -323,11 +484,9 @@ function createQuestion(room: Room, player: Player): Question {
       symbol = '−';
       const limit = diff === 'foundation' ? 10 : diff === 'standard' ? 20 : 120;
       if (allowNegatives) {
-        // Independent values allow examples such as 3 − 7 = −4.
         a = rand(0, limit);
         b = rand(0, limit);
       } else {
-        // Positive-only mode never produces a negative answer.
         a = rand(0, limit);
         b = rand(0, a);
       }
@@ -399,12 +558,19 @@ function sendSnapshot(room: Room, player: Player): void {
       id: p.id,
       name: p.name,
       isHost: p.isHost,
+      isBot: p.isBot,
       connected: p.connected,
       colorIndex: p.colorIndex,
       roundScore: p.roundScore,
       totalScore: p.totalScore,
       roundScores: p.roundScores,
-      waitingForNextRound: p.waitingForNextRound
+      waitingForNextRound: p.waitingForNextRound,
+      currentStreak: p.currentStreak,
+      bestStreak: p.bestStreak,
+      roundOvertakes: p.roundOvertakes,
+      roundAttempts: p.roundAttempts,
+      personalBestRoundScore: p.personalBestRoundScore,
+      beatPersonalBest: p.beatPersonalBest
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -434,12 +600,12 @@ function handleDisconnect(ws: WebSocket): void {
   if (!room || !player) return;
   player.connected = false;
   player.socket = null;
-  const connected = [...room.players.values()].filter((p) => p.connected);
-  if (player.isHost && connected.length > 0) {
+  const connectedHumans = [...room.players.values()].filter((p) => !p.isBot && p.connected);
+  if (player.isHost && connectedHumans.length > 0) {
     player.isHost = false;
-    connected.sort((a, b) => a.joinedAt - b.joinedAt)[0].isHost = true;
+    connectedHumans.sort((a, b) => a.joinedAt - b.joinedAt)[0].isHost = true;
   }
-  if (connected.length === 0) room.emptySince = Date.now();
+  if (connectedHumans.length === 0) room.emptySince = Date.now();
   broadcastState(room);
 }
 
@@ -473,7 +639,9 @@ function sanitiseSettings(value: GameSettings): GameSettings {
     : 'standard';
   const multiplicationMax = value.multiplicationMax === 10 ? 10 : 12;
   const allowNegatives = value.allowNegatives === true;
-  return { durationSeconds, difficulty, multiplicationMax, allowNegatives };
+  const requestedBots = Number(value.testBotCount);
+  const testBotCount = (BOT_COUNTS.includes(requestedBots as TestBotCount) ? requestedBots : 0) as TestBotCount;
+  return { durationSeconds, difficulty, multiplicationMax, allowNegatives, testBotCount };
 }
 function makeRoomCode(): string {
   let code = '';
@@ -488,7 +656,11 @@ setInterval(() => {
       room.phase = 'playing';
       broadcastState(room);
     }
-    if (room.phase === 'playing' && room.roundEndAt && now >= room.roundEndAt) finishRound(room);
+    if (room.phase === 'playing' && room.roundEndAt && now >= room.roundEndAt) {
+      finishRound(room);
+      continue;
+    }
+    if (processBots(room, now)) broadcastState(room);
     if (room.emptySince && now - room.emptySince > 10 * 60 * 1000) rooms.delete(room.code);
   }
 }, 250);
