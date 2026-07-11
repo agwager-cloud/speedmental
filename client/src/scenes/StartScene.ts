@@ -9,6 +9,12 @@ export class StartScene extends BaseScene {
   private roomInput?: HTMLInputElement;
   private inputOverlay?: HTMLDivElement;
   private statusText?: Phaser.GameObjects.Text;
+  private hostButton?: Phaser.GameObjects.Container;
+  private joinButton?: Phaser.GameObjects.Container;
+  private roomRequestTimer?: Phaser.Time.TimerEvent;
+  private wakeMessageTimer?: Phaser.Time.TimerEvent;
+  private longWakeMessageTimer?: Phaser.Time.TimerEvent;
+  private roomRequestPending = false;
   private resizeObserver?: ResizeObserver;
   private resizeHandler?: () => void;
   private visualViewportHandler?: () => void;
@@ -38,8 +44,9 @@ export class StartScene extends BaseScene {
 
     this.createResponsiveInputs();
 
-    addButton(this, 604, 495, 180, 58, 'HOST GAME', () => this.hostGame(), COLORS.orange, 20);
-    addButton(this, 784, 495, 180, 58, 'JOIN GAME', () => this.joinGame(), COLORS.blue, 20);
+    this.hostButton = addButton(this, 604, 495, 180, 58, 'HOST GAME', () => this.hostGame(), COLORS.orange, 20);
+    this.joinButton = addButton(this, 784, 495, 180, 58, 'JOIN GAME', () => this.joinGame(), COLORS.blue, 20);
+    this.setRoomButtonsEnabled(net.connected);
     this.statusText = this.add.text(694, 555, 'Connecting to the classroom server…', {
       fontFamily: 'Arial', fontSize: '18px', color: '#dcecff', align: 'center', wordWrap: { width: 360 }
     }).setOrigin(0.5);
@@ -48,26 +55,56 @@ export class StartScene extends BaseScene {
       fontFamily: 'Arial Black', fontSize: '17px', color: '#ffd84d'
     }).setOrigin(0.5);
 
-    const onConnection = (connected: boolean) => this.statusText?.setText(connected ? 'Connected — ready to play!' : 'Reconnecting to the server…');
-    const onWelcome = () => this.statusText?.setText('Room joined — loading the current scene…');
+    const onConnection = (connected: boolean) => {
+      if (connected) {
+        this.clearWakeStatusTimers();
+        this.statusText?.setText(this.roomRequestPending
+          ? 'Connected — sending your room request…'
+          : 'Connected — ready to play!');
+        this.setRoomButtonsEnabled(!this.roomRequestPending);
+      } else {
+        this.setRoomButtonsEnabled(false);
+        this.scheduleWakeStatusMessages();
+        this.statusText?.setText('Connecting to the classroom server…');
+      }
+    };
+    const onConnectionProgress = (elapsedMs: number) => {
+      if (net.connected) return;
+      this.setRoomButtonsEnabled(false);
+      if (elapsedMs >= 3_000) {
+        this.statusText?.setText('Free server is waking up — this can take up to 60 seconds. Please wait…');
+      }
+    };
+    const onWelcome = () => {
+      this.clearRoomRequestTimer();
+      this.statusText?.setText('Room joined — loading the current scene…');
+    };
     const onError = (message: string) => {
+      this.roomRequestPending = false;
+      this.clearRoomRequestTimer();
       this.setInputsEnabled(true);
-      this.showToast(message, COLORS.red, 2400);
+      this.setRoomButtonsEnabled(net.connected);
+      this.showToast(message, COLORS.red, 3200);
     };
     const onState = (state: import('../types').RoomSnapshot) => { if (net.playerId) this.routeForPhase(state); };
     net.on('connection', onConnection);
+    net.on('connection_progress', onConnectionProgress);
     net.on('welcome', onWelcome);
     net.on('server_error', onError);
     net.on('state', onState);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       net.off('connection', onConnection);
+      net.off('connection_progress', onConnectionProgress);
       net.off('welcome', onWelcome);
       net.off('server_error', onError);
       net.off('state', onState);
+      this.clearWakeStatusTimers();
+      this.clearRoomRequestTimer();
       this.destroyResponsiveInputs();
     });
 
+    this.scheduleWakeStatusMessages();
     net.connect();
   }
 
@@ -246,6 +283,59 @@ export class StartScene extends BaseScene {
     this.roomInput = undefined;
   }
 
+  private setRoomButtonsEnabled(enabled: boolean): void {
+    for (const button of [this.hostButton, this.joinButton]) {
+      if (!button) continue;
+      if (enabled) {
+        button.setInteractive({ useHandCursor: true }).setAlpha(1);
+      } else {
+        button.disableInteractive().setAlpha(0.52);
+      }
+    }
+  }
+
+  private scheduleWakeStatusMessages(): void {
+    this.clearWakeStatusTimers();
+    if (net.connected) return;
+    this.wakeMessageTimer = this.time.delayedCall(2_500, () => {
+      if (!net.connected) {
+        this.statusText?.setText('Free server is waking up — this can take up to 60 seconds. Please wait…');
+      }
+    });
+    this.longWakeMessageTimer = this.time.delayedCall(60_000, () => {
+      if (!net.connected) {
+        this.statusText?.setText('The server is still waking. Keep this page open — connection will continue automatically.');
+      }
+    });
+  }
+
+  private clearWakeStatusTimers(): void {
+    this.wakeMessageTimer?.remove(false);
+    this.longWakeMessageTimer?.remove(false);
+    this.wakeMessageTimer = undefined;
+    this.longWakeMessageTimer = undefined;
+  }
+
+  private beginRoomRequestTimeout(): void {
+    this.clearRoomRequestTimer();
+    this.roomRequestPending = true;
+    this.roomRequestTimer = this.time.delayedCall(70_000, () => {
+      this.roomRequestPending = false;
+      this.setInputsEnabled(true);
+      this.setRoomButtonsEnabled(net.connected);
+      this.statusText?.setText(net.connected
+        ? 'The room request took too long. Please try again.'
+        : 'Reconnecting to the free server — please wait…');
+      net.connect();
+    });
+  }
+
+  private clearRoomRequestTimer(): void {
+    this.roomRequestTimer?.remove(false);
+    this.roomRequestTimer = undefined;
+    this.roomRequestPending = false;
+  }
+
   private getName(): string {
     return (this.nameInput?.value ?? '').trim();
   }
@@ -264,6 +354,7 @@ export class StartScene extends BaseScene {
     this.roomInput?.blur();
     blurNativeTextEntry();
     this.setInputsEnabled(false);
+    this.setRoomButtonsEnabled(false);
   }
 
   private hostGame(): void {
@@ -272,9 +363,17 @@ export class StartScene extends BaseScene {
       this.showToast('Please enter a name with at least 2 characters.', COLORS.red);
       return;
     }
+    if (!net.connected) {
+      this.setRoomButtonsEnabled(false);
+      this.statusText?.setText('Free server is waking up — this can take up to 60 seconds. Please wait…');
+      net.connect();
+      return;
+    }
     this.prepareForRoomRequest();
-    net.hostRoom(name);
-    this.statusText?.setText('Creating your classroom room…');
+    if (net.hostRoom(name)) {
+      this.beginRoomRequestTimeout();
+      this.statusText?.setText('Creating your classroom room…');
+    }
   }
 
   private joinGame(): void {
@@ -288,8 +387,16 @@ export class StartScene extends BaseScene {
       this.showToast('Room codes must contain exactly 5 digits.', COLORS.red);
       return;
     }
+    if (!net.connected) {
+      this.setRoomButtonsEnabled(false);
+      this.statusText?.setText('Free server is waking up — this can take up to 60 seconds. Please wait…');
+      net.connect();
+      return;
+    }
     this.prepareForRoomRequest();
-    net.joinRoom(name, code);
-    this.statusText?.setText('Joining the room…');
+    if (net.joinRoom(name, code)) {
+      this.beginRoomRequestTimeout();
+      this.statusText?.setText('Joining the room…');
+    }
   }
 }

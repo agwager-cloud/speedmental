@@ -8,9 +8,14 @@ import { accuracyPercent, compareFinalPlayers } from '../utils/ranking';
 export class FinalResultsScene extends BaseScene {
   private content?: Phaser.GameObjects.Container;
   private showAll = false;
+  private podiumAudioPlayed = false;
   constructor() { super('FinalResultsScene'); }
 
   create(): void {
+    // Reset scene-local presentation state when a new game reaches the final
+    // results after Play Again.
+    this.podiumAudioPlayed = false;
+    this.showAll = false;
     this.drawArcadeBackground();
 
     // Left aligned within the clear space before the fixed host controls.
@@ -23,6 +28,15 @@ export class FinalResultsScene extends BaseScene {
 
   protected onState(state: RoomSnapshot): void {
     this.createTopControls();
+    if (!this.podiumAudioPlayed) {
+      this.podiumAudioPlayed = true;
+      this.playSoundEffect('podium', {
+        volume: 0.88,
+        channel: 'final-results',
+        duckMusicMs: 1850,
+        duckVolume: 0.07
+      });
+    }
     this.render(state);
   }
 

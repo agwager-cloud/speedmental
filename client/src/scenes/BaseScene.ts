@@ -4,15 +4,54 @@ import type { RoomSnapshot } from '../types';
 import { addButton, addPanel, COLORS, fitText, PLAYER_COLORS } from '../ui/theme';
 import { removeStaleSpeedMentalInputs } from '../ui/domInputGuard';
 
+type SoundEffectOptions = {
+  volume?: number;
+  channel?: string;
+  delayMs?: number;
+  duckMusicMs?: number;
+  duckVolume?: number;
+  seekSeconds?: number;
+};
+
+const SOUND_EFFECTS = {
+  raceCountdown: 'race_countdown.mp3',
+  raceStart: 'race_start.mp3',
+  correct: 'correct.mp3',
+  speedBoost: 'speed_boost.mp3',
+  turbo: 'turbo.mp3',
+  onFire: 'on_fire.mp3',
+  streakLost: 'streak_lost.mp3',
+  overtake: 'overtake.mp3',
+  rivalPass: 'rival_pass.mp3',
+  carChangesPosition: 'car_changes_position.mp3',
+  finalSprint: 'final_sprint.mp3',
+  finishLine: 'finish_line.mp3',
+  personalBest: 'personal_best.mp3',
+  podium: 'podium.mp3'
+} as const;
+
+export type SoundEffectKey = keyof typeof SOUND_EFFECTS;
+
 export abstract class BaseScene extends Phaser.Scene {
   private static backgroundMusic?: Phaser.Sound.BaseSound;
   private static waitingForAudioUnlock = false;
+  private static readonly musicBaseVolume = 0.24;
+  private static musicDuckToken = 0;
+  private static mutedState = localStorage.getItem('speedmental_muted') === '1';
   protected snapshot: RoomSnapshot | null = null;
   private topBar?: Phaser.GameObjects.Container;
   private manageOverlay?: Phaser.GameObjects.Container;
   private startOverOverlay?: Phaser.GameObjects.Container;
   private toast?: Phaser.GameObjects.Container;
-  private muted = localStorage.getItem('speedmental_muted') === '1';
+  private get muted(): boolean { return BaseScene.mutedState; }
+  private set muted(value: boolean) { BaseScene.mutedState = value; }
+  private sfxChannels = new Map<string, Phaser.Sound.BaseSound>();
+  private sfxDelayTimers = new Set<Phaser.Time.TimerEvent>();
+
+  init(): void {
+    this.sound.mute = this.muted;
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.stopAllSoundEffects());
+  }
 
   preload(): void {
     if (!this.textures.exists('background')) {
@@ -27,6 +66,11 @@ export abstract class BaseScene extends Phaser.Scene {
         frameHeight: 96
       });
     }
+    (Object.entries(SOUND_EFFECTS) as [SoundEffectKey, string][]).forEach(([key, filename]) => {
+      if (!this.cache.audio.exists(key)) {
+        this.load.audio(key, `assets/sfx/${filename}`);
+      }
+    });
   }
 
   protected bindNetwork(): void {
@@ -46,13 +90,19 @@ export abstract class BaseScene extends Phaser.Scene {
       this.showToast(message, COLORS.red, 2500);
       this.time.delayedCall(1500, () => this.scene.start('StartScene'));
     };
+    const onSessionLost = () => {
+      this.showToast('Your previous room is no longer available. Please host or join again.', COLORS.red, 2800);
+      this.time.delayedCall(900, () => this.scene.start('StartScene'));
+    };
     net.on('state', onState);
     net.on('server_error', onError);
     net.on('kicked', onKicked);
+    net.on('session_lost', onSessionLost);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       net.off('state', onState);
       net.off('server_error', onError);
       net.off('kicked', onKicked);
+      net.off('session_lost', onSessionLost);
     });
   }
 
@@ -117,7 +167,11 @@ export abstract class BaseScene extends Phaser.Scene {
       this.muted = !this.muted;
       localStorage.setItem('speedmental_muted', this.muted ? '1' : '0');
       this.sound.mute = this.muted;
-      if (!this.muted) this.ensureBackgroundMusic();
+      if (this.muted) {
+        this.stopAllSoundEffects();
+      } else {
+        this.ensureBackgroundMusic();
+      }
       const t = sound.getData('labelText') as Phaser.GameObjects.Text;
       t.setText(this.muted ? '🔇 SOUND' : '🔊 SOUND');
     }, 0x23499c, 14);
@@ -144,7 +198,7 @@ export abstract class BaseScene extends Phaser.Scene {
       if (!BaseScene.backgroundMusic) {
         BaseScene.backgroundMusic = this.sound.add('backgroundMusic', {
           loop: true,
-          volume: 0.34
+          volume: BaseScene.musicBaseVolume
         });
       }
 
@@ -172,6 +226,72 @@ export abstract class BaseScene extends Phaser.Scene {
   protected playCorrectTone(): void { if (!this.muted) this.beep(820, 0.06, 0.08); }
   protected playWrongTone(): void { if (!this.muted) this.beep(190, 0.08, 0.12); }
   protected playClickTone(): void { if (!this.muted) this.beep(520, 0.025, 0.035); }
+
+  protected playSoundEffect(key: SoundEffectKey, options: SoundEffectOptions = {}): void {
+    const start = () => {
+      if (this.muted || this.sound.mute || !this.cache.audio.exists(key)) return;
+
+      const channel = options.channel ?? key;
+      this.stopSoundEffectChannel(channel);
+
+      if (options.duckMusicMs && options.duckMusicMs > 0) {
+        this.duckBackgroundMusic(options.duckMusicMs, options.duckVolume ?? 0.11);
+      }
+
+      const sound = this.sound.add(key, {
+        volume: Phaser.Math.Clamp(options.volume ?? 0.82, 0, 1),
+        loop: false
+      });
+      this.sfxChannels.set(channel, sound);
+
+      const cleanup = () => {
+        if (this.sfxChannels.get(channel) === sound) this.sfxChannels.delete(channel);
+        if (sound.isPlaying) sound.stop();
+        sound.destroy();
+      };
+      sound.once(Phaser.Sound.Events.COMPLETE, cleanup);
+      const started = sound.play({ seek: Math.max(0, options.seekSeconds ?? 0) });
+      if (!started) cleanup();
+    };
+
+    if ((options.delayMs ?? 0) > 0) {
+      const timer = this.time.delayedCall(options.delayMs!, () => {
+        this.sfxDelayTimers.delete(timer);
+        start();
+      });
+      this.sfxDelayTimers.add(timer);
+    } else {
+      start();
+    }
+  }
+
+  protected stopSoundEffectChannel(channel: string): void {
+    const sound = this.sfxChannels.get(channel);
+    if (!sound) return;
+    this.sfxChannels.delete(channel);
+    if (sound.isPlaying) sound.stop();
+    sound.destroy();
+  }
+
+  protected stopAllSoundEffects(): void {
+    this.sfxDelayTimers.forEach((timer) => timer.remove(false));
+    this.sfxDelayTimers.clear();
+    [...this.sfxChannels.keys()].forEach((channel) => this.stopSoundEffectChannel(channel));
+  }
+
+  private duckBackgroundMusic(durationMs: number, duckVolume: number): void {
+    const music = BaseScene.backgroundMusic;
+    if (!music) return;
+
+    const token = ++BaseScene.musicDuckToken;
+    (music as unknown as { setVolume: (value: number) => void })
+      .setVolume(Math.min(BaseScene.musicBaseVolume, duckVolume));
+    window.setTimeout(() => {
+      if (token !== BaseScene.musicDuckToken || !BaseScene.backgroundMusic) return;
+      (BaseScene.backgroundMusic as unknown as { setVolume: (value: number) => void })
+        .setVolume(BaseScene.musicBaseVolume);
+    }, durationMs);
+  }
 
   private beep(frequency: number, gain: number, duration: number): void {
     try {

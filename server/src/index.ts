@@ -8,6 +8,7 @@ const rooms = new Map<string, Room>();
 const socketPlayer = new Map<WebSocket, { roomCode: string; playerId: string }>();
 const operations = ['Addition', 'Subtraction', 'Multiplication', 'Division'];
 const BOT_COUNTS: TestBotCount[] = [0, 5, 10, 20];
+const HOST_RECONNECT_GRACE_MS = 20_000;
 const BOT_NAMES = [
   'Bot Bolt', 'Bot Nova', 'Bot Dash', 'Bot Pixel', 'Bot Comet',
   'Bot Turbo', 'Bot Flash', 'Bot Rocket', 'Bot Zoom', 'Bot Spark',
@@ -27,15 +28,21 @@ const httpServer = createServer((_req, res) => {
   res.end(JSON.stringify({ ok: true, game: 'Speed Mental', rooms: rooms.size, now: Date.now() }));
 });
 const wss = new WebSocketServer({ server: httpServer });
+const socketAlive = new Map<WebSocket, boolean>();
 
 wss.on('connection', (ws) => {
+  socketAlive.set(ws, true);
+  ws.on('pong', () => socketAlive.set(ws, true));
   send(ws, { type: 'state_hint', message: 'connected', serverNow: Date.now() });
   ws.on('message', (raw) => {
     let msg: ClientMessage;
     try { msg = JSON.parse(String(raw)) as ClientMessage; } catch { return; }
     handleMessage(ws, msg);
   });
-  ws.on('close', () => handleDisconnect(ws));
+  ws.on('close', () => {
+    socketAlive.delete(ws);
+    handleDisconnect(ws);
+  });
 });
 
 function handleMessage(ws: WebSocket, msg: ClientMessage): void {
@@ -48,9 +55,10 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
   const room = rooms.get(ctx.roomCode);
   const player = room?.players.get(ctx.playerId);
   if (!room || !player) return error(ws, 'Your room session is no longer available.');
+  if (player.socket !== ws) return error(ws, 'This connection has been replaced by a newer session.');
 
   if (msg.type === 'request_state') return sendSnapshot(room, player);
-  if (msg.type === 'attempt') return handleAttempt(room, player, msg.input);
+  if (msg.type === 'attempt') return handleAttempt(room, player, msg.input, msg.questionId);
   if (msg.type === 'update_settings') {
     if (!player.isHost || room.phase !== 'lobby') return;
     room.settings = sanitiseSettings(msg.settings);
@@ -154,8 +162,19 @@ function resume(ws: WebSocket, roomCode: string, playerId: string, sessionToken:
   if (!room || !player || player.isBot || player.sessionToken !== sessionToken) {
     return error(ws, 'Resume session was not found.');
   }
+
+  // A browser refresh can open the replacement WebSocket before the old socket
+  // has emitted its close event. Retire the old mapping first so its delayed
+  // close cannot mark the newly resumed player as disconnected or remove host.
+  const previousSocket = player.socket;
+  if (previousSocket && previousSocket !== ws) {
+    socketPlayer.delete(previousSocket);
+    try { previousSocket.close(4001, 'Session resumed on a newer connection'); } catch { /* already closing */ }
+  }
+
   player.socket = ws;
   player.connected = true;
+  player.disconnectedAt = null;
   room.emptySince = null;
   socketPlayer.set(ws, { roomCode, playerId });
   welcome(ws, player, room);
@@ -178,6 +197,7 @@ function createPlayer(
     isHost,
     isBot,
     connected: isBot || socket !== null,
+    disconnectedAt: null,
     colorIndex: colorIndex % 10,
     roundScore: 0,
     totalScore: 0,
@@ -200,7 +220,7 @@ function createPlayer(
   };
 }
 
-function handleAttempt(room: Room, player: Player, rawInput: string): void {
+function handleAttempt(room: Room, player: Player, rawInput: string, questionId?: string): void {
   if (
     player.isBot ||
     room.phase !== 'playing' ||
@@ -209,6 +229,13 @@ function handleAttempt(room: Room, player: Player, rawInput: string): void {
     !room.roundEndAt ||
     Date.now() >= room.roundEndAt
   ) return;
+
+  // Ignore a delayed keypress from an older question and immediately resend
+  // the authoritative current question. This is especially important after a
+  // brief reconnect where queued browser input can arrive late.
+  if (questionId && questionId !== player.question.id) {
+    return sendSnapshot(room, player);
+  }
 
   const raw = String(rawInput ?? '').trim().replaceAll('−', '-');
   const answer = player.question.answer;
@@ -404,6 +431,7 @@ function closeRoom(room: Room): void {
       socketPlayer.delete(socket);
     }
     player.connected = false;
+    player.disconnectedAt = Date.now();
     player.socket = null;
   }
   rooms.delete(room.code);
@@ -627,15 +655,36 @@ function handleDisconnect(ws: WebSocket): void {
   const room = rooms.get(ctx.roomCode);
   const player = room?.players.get(ctx.playerId);
   if (!room || !player) return;
+
+  // Ignore the close event from a stale socket that has already been replaced
+  // by a resumed connection. Without this guard, a refresh could null the new
+  // socket, transfer host, and stop answer responses reaching the player.
+  if (player.socket !== ws) return;
+
   player.connected = false;
+  player.disconnectedAt = Date.now();
   player.socket = null;
   const connectedHumans = [...room.players.values()].filter((p) => !p.isBot && p.connected);
-  if (player.isHost && connectedHumans.length > 0) {
-    player.isHost = false;
-    connectedHumans.sort((a, b) => a.joinedAt - b.joinedAt)[0].isHost = true;
-  }
   if (connectedHumans.length === 0) room.emptySince = Date.now();
   broadcastState(room);
+}
+
+function ensureRoomHost(room: Room, now: number): boolean {
+  const humans = [...room.players.values()].filter((p) => !p.isBot);
+  const host = humans.find((p) => p.isHost);
+  if (host?.connected) return false;
+
+  // Keep the original host during short refreshes and Wi-Fi interruptions.
+  // Only transfer control after the grace window has genuinely expired.
+  if (host && host.disconnectedAt && now - host.disconnectedAt < HOST_RECONNECT_GRACE_MS) return false;
+
+  const replacement = humans
+    .filter((p) => p.connected)
+    .sort((a, b) => a.joinedAt - b.joinedAt)[0];
+  if (!replacement) return false;
+
+  humans.forEach((p) => { p.isHost = p.id === replacement.id; });
+  return true;
 }
 
 function welcome(ws: WebSocket, player: Player, room: Room): void {
@@ -690,9 +739,21 @@ setInterval(() => {
       continue;
     }
     if (processBots(room, now)) broadcastState(room);
+    if (ensureRoomHost(room, now)) broadcastState(room);
     if (room.emptySince && now - room.emptySince > 10 * 60 * 1000) rooms.delete(room.code);
   }
 }, 250);
+
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (socketAlive.get(ws) === false) {
+      ws.terminate();
+      continue;
+    }
+    socketAlive.set(ws, false);
+    try { ws.ping(); } catch { ws.terminate(); }
+  }
+}, 20_000);
 
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Speed Mental server listening on http://0.0.0.0:${PORT}`);

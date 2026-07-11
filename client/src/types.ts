@@ -79,6 +79,6 @@ export type ClientMessage =
   | { type: 'play_again' }
   | { type: 'return_lobby' }
   | { type: 'close_room' }
-  | { type: 'attempt'; input: string }
+  | { type: 'attempt'; input: string; questionId?: string }
   | { type: 'kick_player'; playerId: string }
   | { type: 'request_state' };

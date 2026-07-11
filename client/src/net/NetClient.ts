@@ -3,11 +3,17 @@ import type { ClientMessage, RoomSnapshot, ServerMessage } from '../types';
 
 type SessionRecord = { roomCode: string; playerId: string; sessionToken: string };
 
+const CONNECT_ATTEMPT_TIMEOUT_MS = 70_000;
+const RECONNECT_DELAY_MS = 2_000;
+
 class NetClient extends Phaser.Events.EventEmitter {
   private socket: WebSocket | null = null;
   private reconnectTimer: number | null = null;
+  private connectTimeout: number | null = null;
   private deliberateClose = false;
   private session: SessionRecord | null = null;
+  private wakeStartedAt = 0;
+  private healthProbe: Promise<void> | null = null;
   public snapshot: RoomSnapshot | null = null;
   public playerId = '';
   public roomCode = '';
@@ -31,34 +37,90 @@ class NetClient extends Phaser.Events.EventEmitter {
     return `${protocol}//${host}:2567`;
   }
 
+  private getHealthUrl(): string {
+    const url = new URL(this.getSocketUrl());
+    url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+    url.pathname = '/';
+    url.search = '';
+    url.hash = '';
+    return url.toString();
+  }
+
+  private probeServerHealth(): void {
+    if (this.healthProbe) return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), CONNECT_ATTEMPT_TIMEOUT_MS);
+    this.healthProbe = fetch(this.getHealthUrl(), {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal
+    })
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        window.clearTimeout(timeout);
+        this.healthProbe = null;
+      });
+  }
+
   connect(): void {
     if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) return;
+
     this.deliberateClose = false;
-    this.socket = new WebSocket(this.getSocketUrl());
-    this.socket.addEventListener('open', () => {
+    if (!this.wakeStartedAt) this.wakeStartedAt = Date.now();
+    this.emit('connection_progress', Date.now() - this.wakeStartedAt);
+    this.probeServerHealth();
+
+    const socket = new WebSocket(this.getSocketUrl());
+    this.socket = socket;
+
+    if (this.connectTimeout !== null) window.clearTimeout(this.connectTimeout);
+    this.connectTimeout = window.setTimeout(() => {
+      if (this.socket !== socket || socket.readyState !== WebSocket.CONNECTING) return;
+      try { socket.close(); } catch { /* browser will finish timing out */ }
+    }, CONNECT_ATTEMPT_TIMEOUT_MS);
+
+    socket.addEventListener('open', () => {
+      if (this.socket !== socket) return;
+      if (this.connectTimeout !== null) window.clearTimeout(this.connectTimeout);
+      this.connectTimeout = null;
       this.connected = true;
+      this.wakeStartedAt = 0;
       this.emit('connection', true);
       if (this.session) this.send({ type: 'resume', ...this.session });
     });
-    this.socket.addEventListener('message', (event) => {
+
+    socket.addEventListener('message', (event) => {
+      if (this.socket !== socket) return;
       let msg: ServerMessage;
       try { msg = JSON.parse(String(event.data)) as ServerMessage; } catch { return; }
       this.handle(msg);
     });
-    this.socket.addEventListener('close', () => {
+
+    socket.addEventListener('close', () => {
+      // A delayed close from a replaced WebSocket must not disconnect the new
+      // active socket or start a second reconnect loop.
+      if (this.socket !== socket) return;
+      if (this.connectTimeout !== null) window.clearTimeout(this.connectTimeout);
+      this.connectTimeout = null;
+      this.socket = null;
       this.connected = false;
       this.emit('connection', false);
       if (!this.deliberateClose) this.scheduleReconnect();
     });
-    this.socket.addEventListener('error', () => this.emit('connection_error'));
+
+    socket.addEventListener('error', () => {
+      if (this.socket === socket) this.emit('connection_error');
+    });
   }
 
   private scheduleReconnect(): void {
     if (this.reconnectTimer !== null) return;
+    this.emit('connection_progress', this.wakeStartedAt ? Date.now() - this.wakeStartedAt : 0);
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, 1500);
+    }, RECONNECT_DELAY_MS);
   }
 
   private syncClock(serverNow: number): void {
@@ -94,23 +156,37 @@ class NetClient extends Phaser.Events.EventEmitter {
       return;
     }
     if (msg.type === 'error') {
-      if (msg.message.toLowerCase().includes('resume')) this.clearSession();
+      const resumeFailed = msg.message.toLowerCase().includes('resume session');
+      if (resumeFailed) {
+        this.clearSession();
+        this.emit('session_lost', msg.message);
+      }
       this.emit('server_error', msg.message);
     }
   }
 
   now(): number { return Date.now() + this.clockOffsetMs; }
 
-  send(message: ClientMessage): void {
+  send(message: ClientMessage): boolean {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-      this.emit('server_error', 'The game server is not connected yet. Please wait a moment and try again.');
-      return;
+      this.emit('server_error', 'The free game server is still waking up. Please wait — this can take up to 60 seconds.');
+      this.connect();
+      return false;
     }
     this.socket.send(JSON.stringify(message));
+    return true;
   }
 
-  hostRoom(name: string): void { this.session = null; sessionStorage.removeItem('speedmental_session'); this.send({ type: 'host_room', name }); }
-  joinRoom(name: string, roomCode: string): void { this.session = null; sessionStorage.removeItem('speedmental_session'); this.send({ type: 'join_room', name, roomCode }); }
+  hostRoom(name: string): boolean {
+    this.clearSession();
+    return this.send({ type: 'host_room', name });
+  }
+
+  joinRoom(name: string, roomCode: string): boolean {
+    this.clearSession();
+    return this.send({ type: 'join_room', name, roomCode });
+  }
+
   clearSession(): void {
     this.session = null;
     this.snapshot = null;

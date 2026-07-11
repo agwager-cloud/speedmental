@@ -5,6 +5,11 @@ import type { PlayerSummary, RoomSnapshot } from '../types';
 import { addButton, addPanel, COLORS, fitText, PLAYER_COLORS } from '../ui/theme';
 import { compareRoundPlayers } from '../utils/ranking';
 
+
+const COUNTDOWN_DURATION_MS = 4_000;
+const COUNTDOWN_AUDIO_LENGTH_MS = 3_600;
+const COUNTDOWN_STEP_MS = 900;
+
 type InputResult = {
   status: 'prefix' | 'correct' | 'incorrect';
   input: string;
@@ -67,10 +72,22 @@ export class GameScene extends BaseScene {
   private finalSprintActive = false;
   private raceEventActive = false;
   private raceEventTimer?: Phaser.Time.TimerEvent;
+  private lastKnownStreak = 0;
+  private lastCountdownSoundRound = -1;
+  private lastRaceStartSoundRound = -1;
+  private previousVisibleOrder = '';
+  private lastPositionChangeSoundAt = 0;
 
   constructor() { super('GameScene'); }
 
   create(): void {
+    // Phaser reuses scene instances. Reset per-entry audio and input state so a
+    // brand-new room beginning again at Round 1 still receives its countdown.
+    this.phase = '';
+    this.answerInput = '';
+    this.lastQuestionId = '';
+    this.lastCountdownSoundRound = -1;
+    this.lastRaceStartSoundRound = -1;
     this.drawArcadeBackground();
 
     addPanel(this, 420, 392, 780, 604, 0.88);
@@ -119,8 +136,27 @@ export class GameScene extends BaseScene {
     this.createTopControls();
 
     const onInput = (msg: InputResult) => this.handleInputResult(msg);
+    const onConnection = (connected: boolean) => {
+      if (!connected) {
+        this.answerInput = '';
+        this.answerText?.setText(' ');
+        this.feedbackText?.setText('RECONNECTING — PLEASE WAIT…').setColor('#ffd84d');
+        return;
+      }
+      if (this.phase === 'playing') {
+        this.feedbackText?.setText('CONNECTED — READY!').setColor('#52e58a');
+        net.send({ type: 'request_state' });
+        this.time.delayedCall(650, () => {
+          if (this.phase === 'playing') this.feedbackText?.setText('Tap keypad or type your answer').setColor('#dcecff');
+        });
+      }
+    };
     net.on('input_result', onInput);
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => net.off('input_result', onInput));
+    net.on('connection', onConnection);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      net.off('input_result', onInput);
+      net.off('connection', onConnection);
+    });
 
     this.bindNetwork();
     if (this.snapshot) this.onState(this.snapshot);
@@ -132,8 +168,9 @@ export class GameScene extends BaseScene {
     const now = net.now();
 
     if (state.phase === 'countdown' && state.roundStartAt && !this.isSpectating) {
-      const seconds = Math.min(3, Math.max(0, Math.ceil((state.roundStartAt - now) / 1000)));
-      this.renderCountdown(seconds);
+      const remaining = Math.max(0, state.roundStartAt - now);
+      const elapsed = Phaser.Math.Clamp(COUNTDOWN_DURATION_MS - remaining, 0, COUNTDOWN_DURATION_MS);
+      this.renderCountdown(elapsed);
     } else {
       this.countdownLayer?.destroy(true);
       this.countdownLayer = undefined;
@@ -154,13 +191,17 @@ export class GameScene extends BaseScene {
   }
 
   protected onState(state: RoomSnapshot): void {
+    const previousPhase = this.phase;
     this.phase = state.phase;
+    this.handlePhaseAudio(state, previousPhase);
     this.createTopControls();
 
     if (state.roundIndex !== this.lastRaceRoundIndex) {
       this.lastRaceRoundIndex = state.roundIndex;
       this.previousScores.clear();
       this.previousMyRank = null;
+      this.previousVisibleOrder = '';
+      this.lastKnownStreak = 0;
       this.clearRaceVisuals();
     }
 
@@ -243,6 +284,10 @@ export class GameScene extends BaseScene {
 
   private pressKey(key: string): void {
     if (this.phase !== 'playing' || this.isSpectating || this.hasBlockingOverlay()) return;
+    if (!net.connected) {
+      this.feedbackText?.setText('RECONNECTING — PLEASE WAIT…').setColor('#ffd84d');
+      return;
+    }
     this.playClickTone();
 
     if (key === 'CLEAR ALL') {
@@ -260,19 +305,19 @@ export class GameScene extends BaseScene {
 
     if (key === '−') {
       if (this.answerInput.length > 0) {
-        net.send({ type: 'attempt', input: `${this.answerInput}-` });
+        net.send({ type: 'attempt', input: `${this.answerInput}-`, questionId: this.lastQuestionId });
         return;
       }
       this.answerInput = '-';
       this.answerText?.setText('−');
-      net.send({ type: 'attempt', input: this.answerInput });
+      net.send({ type: 'attempt', input: this.answerInput, questionId: this.lastQuestionId });
       return;
     }
 
     if (this.answerInput.length >= 7) return;
     this.answerInput += key;
     this.answerText?.setText(this.displayInput());
-    net.send({ type: 'attempt', input: this.answerInput });
+    net.send({ type: 'attempt', input: this.answerInput, questionId: this.lastQuestionId });
   }
 
   private displayInput(): string {
@@ -286,7 +331,17 @@ export class GameScene extends BaseScene {
     }
 
     if (msg.status === 'incorrect') {
-      this.playWrongTone();
+      if (this.lastKnownStreak >= 3) {
+        this.playSoundEffect('streakLost', {
+          volume: 0.78,
+          channel: 'answer',
+          duckMusicMs: 1150,
+          duckVolume: 0.1
+        });
+      } else {
+        this.playWrongTone();
+      }
+      this.lastKnownStreak = 0;
       this.feedbackText?.setText('INCORRECT — STREAK RESET').setColor('#ff7180');
       this.tweens.add({
         targets: this.answerText,
@@ -303,7 +358,8 @@ export class GameScene extends BaseScene {
       return;
     }
 
-    this.playCorrectTone();
+    this.playAnswerSound(msg.currentStreak);
+    this.lastKnownStreak = msg.currentStreak;
     const boostLabel = msg.currentStreak >= 8
       ? 'ON FIRE! +1'
       : msg.currentStreak >= 5
@@ -324,6 +380,69 @@ export class GameScene extends BaseScene {
     }
 
     this.time.delayedCall(250, () => this.feedbackText?.setText('Tap keypad or type your answer').setColor('#dcecff'));
+  }
+
+  private handlePhaseAudio(state: RoomSnapshot, previousPhase: string): void {
+    if (state.phase === 'countdown' && this.lastCountdownSoundRound !== state.roundIndex) {
+      this.lastCountdownSoundRound = state.roundIndex;
+      const remaining = state.roundStartAt ? Math.max(0, state.roundStartAt - net.now()) : COUNTDOWN_DURATION_MS;
+      const elapsed = Phaser.Math.Clamp(COUNTDOWN_DURATION_MS - remaining, 0, COUNTDOWN_AUDIO_LENGTH_MS);
+      if (elapsed < COUNTDOWN_AUDIO_LENGTH_MS - 80) {
+        this.playSoundEffect('raceCountdown', {
+          volume: 0.78,
+          channel: 'round-cue',
+          seekSeconds: elapsed / 1000,
+          duckMusicMs: Math.max(500, COUNTDOWN_AUDIO_LENGTH_MS - elapsed),
+          duckVolume: 0.09
+        });
+      }
+    }
+
+    if (previousPhase === 'countdown' && state.phase === 'playing' && this.lastRaceStartSoundRound !== state.roundIndex) {
+      this.lastRaceStartSoundRound = state.roundIndex;
+      this.playSoundEffect('raceStart', {
+        volume: 0.86,
+        channel: 'round-cue',
+        duckMusicMs: 1100,
+        duckVolume: 0.08
+      });
+    }
+  }
+
+  private playAnswerSound(streak: number): void {
+    if (streak === 8) {
+      this.playSoundEffect('onFire', {
+        volume: 0.9,
+        channel: 'answer',
+        duckMusicMs: 1900,
+        duckVolume: 0.07
+      });
+      return;
+    }
+    if (streak === 5) {
+      this.playSoundEffect('turbo', {
+        volume: 0.84,
+        channel: 'answer',
+        duckMusicMs: 1050,
+        duckVolume: 0.09
+      });
+      return;
+    }
+    if (streak === 3) {
+      this.playSoundEffect('speedBoost', {
+        volume: 0.8,
+        channel: 'answer',
+        duckMusicMs: 600,
+        duckVolume: 0.11
+      });
+      return;
+    }
+    this.playSoundEffect('correct', {
+      volume: 0.74,
+      channel: 'answer',
+      duckMusicMs: 380,
+      duckVolume: 0.14
+    });
   }
 
   private createRaceChrome(): void {
@@ -451,14 +570,39 @@ export class GameScene extends BaseScene {
     this.updateTurboMeter(me?.currentStreak ?? 0);
     this.updateRivalCard(ranked, myIndex);
 
-    if (myIndex >= 0 && this.previousMyRank !== null && this.previousMyRank !== myIndex + 1) {
-      if (myIndex + 1 < this.previousMyRank) {
-        this.showRaceEvent(`OVERTAKE!  ${this.ordinal(this.previousMyRank)} → ${this.ordinal(myIndex + 1)}`, COLORS.green);
+    const currentRank = myIndex >= 0 ? myIndex + 1 : null;
+    const myRankChanged = currentRank !== null
+      && this.previousMyRank !== null
+      && this.previousMyRank !== currentRank;
+
+    if (myRankChanged) {
+      if (currentRank! < this.previousMyRank!) {
+        this.showRaceEvent(
+          `OVERTAKE!  ${this.ordinal(this.previousMyRank!)} → ${this.ordinal(currentRank!)}`,
+          COLORS.green,
+          'overtake'
+        );
       } else {
-        this.showRaceEvent('RIVAL PASSED — CHARGE THE TURBO!', COLORS.orange);
+        this.showRaceEvent('RIVAL PASSED — CHARGE THE TURBO!', COLORS.orange, 'rivalPass');
       }
     }
-    this.previousMyRank = myIndex >= 0 ? myIndex + 1 : null;
+
+    const visibleOrder = visible.map((player) => player.id).join('|');
+    const now = this.time.now;
+    if (!myRankChanged
+      && this.previousVisibleOrder
+      && visibleOrder !== this.previousVisibleOrder
+      && now - this.lastPositionChangeSoundAt >= 1800) {
+      this.lastPositionChangeSoundAt = now;
+      this.playSoundEffect('carChangesPosition', {
+        volume: 0.42,
+        channel: 'field-movement',
+        duckMusicMs: 900,
+        duckVolume: 0.16
+      });
+    }
+    this.previousVisibleOrder = visibleOrder;
+    this.previousMyRank = currentRank;
   }
 
   private createRaceVisual(
@@ -685,6 +829,14 @@ export class GameScene extends BaseScene {
     if (this.finalSprintActive === active) return;
     this.finalSprintActive = active;
     this.finishLine?.setVisible(active);
+    if (active) {
+      this.playSoundEffect('finalSprint', {
+        volume: 0.82,
+        channel: 'race-moment',
+        duckMusicMs: 2100,
+        duckVolume: 0.08
+      });
+    }
     if (!this.raceEventActive && this.eventBannerBg && this.eventBannerText) {
       this.eventBannerBg.setFillStyle(active ? COLORS.orange : 0x164bb8, 0.96);
       this.eventBannerText.setText(active ? 'FINAL 10 — SPRINT FOR THE LINE!' : 'RACE IN PROGRESS');
@@ -704,8 +856,21 @@ export class GameScene extends BaseScene {
     }
   }
 
-  private showRaceEvent(message: string, color: number): void {
+  private showRaceEvent(
+    message: string,
+    color: number,
+    soundKey?: 'overtake' | 'rivalPass'
+  ): void {
     if (!this.eventBannerBg || !this.eventBannerText) return;
+    if (soundKey) {
+      this.playSoundEffect(soundKey, {
+        volume: soundKey === 'overtake' ? 0.82 : 0.76,
+        channel: 'race-event',
+        delayMs: 180,
+        duckMusicMs: 1050,
+        duckVolume: 0.09
+      });
+    }
     this.raceEventTimer?.remove(false);
     this.raceEventActive = true;
     this.eventBannerBg.setFillStyle(color, 0.98);
@@ -738,8 +903,14 @@ export class GameScene extends BaseScene {
     return `${value}${suffix}`;
   }
 
-  private renderCountdown(seconds: number): void {
-    const display = seconds <= 0 ? 'GO!' : String(seconds);
+  private renderCountdown(elapsedMs: number): void {
+    const display = elapsedMs < COUNTDOWN_STEP_MS
+      ? '3'
+      : elapsedMs < COUNTDOWN_STEP_MS * 2
+        ? '2'
+        : elapsedMs < COUNTDOWN_STEP_MS * 3
+          ? '1'
+          : 'GO!';
     if (!this.countdownLayer) {
       const blocker = this.add.rectangle(640, 360, 1280, 720, 0x020814, 0.76);
       const circle = this.add.circle(640, 360, 130, 0x144fc4, 0.96)

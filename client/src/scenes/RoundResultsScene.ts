@@ -7,9 +7,14 @@ import { accuracyPercent, compareRoundPlayers } from '../utils/ranking';
 
 export class RoundResultsScene extends BaseScene {
   private content?: Phaser.GameObjects.Container;
+  private resultAudioPlayed = false;
   constructor() { super('RoundResultsScene'); }
 
   create(): void {
+    // Phaser reuses scene instances. Reset this flag every time the scene starts
+    // so the finish sound plays at the end of all four rounds, not just the
+    // first time this scene was created.
+    this.resultAudioPlayed = false;
     this.drawArcadeBackground();
     addGlowTitle(this, 'ROUND COMPLETE!', 380, 42, 36);
     this.createRoomCodeBadge(690, 38, 200);
@@ -24,6 +29,25 @@ export class RoundResultsScene extends BaseScene {
 
     const me = state.players.find((p) => p.id === net.playerId);
     const waiting = me?.waitingForNextRound === true;
+
+    if (!this.resultAudioPlayed) {
+      this.resultAudioPlayed = true;
+      this.playSoundEffect('finishLine', {
+        volume: 0.8,
+        channel: 'results-main',
+        duckMusicMs: 1650,
+        duckVolume: 0.07
+      });
+      if (me?.beatPersonalBest) {
+        this.playSoundEffect('personalBest', {
+          volume: 0.84,
+          channel: 'results-award',
+          delayMs: 1600,
+          duckMusicMs: 950,
+          duckVolume: 0.08
+        });
+      }
+    }
     const ranked = state.players
       .filter((p) => !p.waitingForNextRound)
       .sort(compareRoundPlayers);
