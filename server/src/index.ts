@@ -127,6 +127,9 @@ function hostRoom(ws: WebSocket, rawName: string): void {
     players: new Map(),
     roundStartAt: null,
     roundEndAt: null,
+    participationAwardWinnerId: null,
+    participationAwardSpinStartAt: null,
+    lastParticipationAwardWinnerId: null,
     emptySince: null
   };
   rooms.set(code, room);
@@ -341,8 +344,17 @@ function compareRoundPlayers(a: Player, b: Player): number {
     || a.name.localeCompare(b.name);
 }
 
+function compareFinalPlayers(a: Player, b: Player): number {
+  return b.totalScore - a.totalScore
+    || compareAccuracy(a.totalScore, a.totalAttempts, b.totalScore, b.totalAttempts)
+    || a.totalAttempts - b.totalAttempts
+    || a.name.localeCompare(b.name);
+}
+
 function resetAndStart(room: Room): void {
   room.roundIndex = 0;
+  room.participationAwardWinnerId = null;
+  room.participationAwardSpinStartAt = null;
   for (const p of room.players.values()) {
     p.roundScore = 0;
     p.totalScore = 0;
@@ -401,7 +413,33 @@ function finishGame(room: Room): void {
   room.phase = 'finalResults';
   room.roundStartAt = null;
   room.roundEndAt = null;
+  chooseParticipationAwardWinner(room);
   broadcastState(room);
+}
+
+function chooseParticipationAwardWinner(room: Room): void {
+  const topTenHumans = [...room.players.values()]
+    .filter((player) => !player.waitingForNextRound)
+    .sort(compareFinalPlayers)
+    .slice(0, 10)
+    .filter((player) => !player.isBot && player.connected);
+
+  if (topTenHumans.length === 0) {
+    room.participationAwardWinnerId = null;
+    room.participationAwardSpinStartAt = null;
+    return;
+  }
+
+  const eligible = topTenHumans.length > 1
+    ? topTenHumans.filter((player) => player.id !== room.lastParticipationAwardWinnerId)
+    : topTenHumans;
+  const pool = eligible.length > 0 ? eligible : topTenHumans;
+  const winner = pool[Math.floor(Math.random() * pool.length)];
+
+  room.participationAwardWinnerId = winner.id;
+  room.lastParticipationAwardWinnerId = winner.id;
+  // Allow the Final Results scene and podium to settle before the automatic spin.
+  room.participationAwardSpinStartAt = Date.now() + 1_500;
 }
 
 function resetToLobby(room: Room): void {
@@ -409,6 +447,8 @@ function resetToLobby(room: Room): void {
   room.roundIndex = 0;
   room.roundStartAt = null;
   room.roundEndAt = null;
+  room.participationAwardWinnerId = null;
+  room.participationAwardSpinStartAt = null;
   for (const p of room.players.values()) {
     p.roundScore = 0;
     p.totalScore = 0;
@@ -645,6 +685,8 @@ function sendSnapshot(room: Room, player: Player): void {
       players,
       roundStartAt: room.roundStartAt,
       roundEndAt: room.roundEndAt,
+      participationAwardWinnerId: room.participationAwardWinnerId,
+      participationAwardSpinStartAt: room.participationAwardSpinStartAt,
       serverNow: Date.now(),
       question: player.waitingForNextRound ? null : questionView(player.question)
     }

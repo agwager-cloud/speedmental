@@ -55,6 +55,9 @@ export interface Room {
   players: Map<string, Player>;
   roundStartAt: number | null;
   roundEndAt: number | null;
+  participationAwardWinnerId: string | null;
+  participationAwardSpinStartAt: number | null;
+  lastParticipationAwardWinnerId: string | null;
   emptySince: number | null;
 }
 

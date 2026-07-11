@@ -210,6 +210,11 @@ export class GameScene extends BaseScene {
     this.roundText?.setText(`ROUND ${state.roundIndex + 1}: ${state.operationName.toUpperCase()}`);
     fitText(this.roundText!, 560, 29, 20);
     this.scoreText?.setText(`SCORE ${me?.roundScore ?? 0}`);
+    if (state.phase === 'countdown') {
+      const duration = Math.max(0, state.settings.durationSeconds);
+      this.timerText?.setText(`TIME ${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')}`);
+      this.timerBar?.setDisplaySize(this.timerBarMax, 14).setFillStyle(COLORS.green);
+    }
 
     if (this.isSpectating) {
       this.renderSpectatorMessage(state);

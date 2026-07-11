@@ -46,6 +46,8 @@ export interface RoomSnapshot {
   players: PlayerSummary[];
   roundStartAt: number | null;
   roundEndAt: number | null;
+  participationAwardWinnerId: string | null;
+  participationAwardSpinStartAt: number | null;
   serverNow: number;
   question: QuestionView | null;
 }
