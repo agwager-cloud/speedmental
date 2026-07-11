@@ -6,7 +6,7 @@ import { addButton, addPanel, COLORS, fitText, PLAYER_COLORS } from '../ui/theme
 import { compareRoundPlayers } from '../utils/ranking';
 
 
-const COUNTDOWN_DURATION_MS = 4_000;
+const COUNTDOWN_DURATION_MS = 3_600;
 const COUNTDOWN_AUDIO_LENGTH_MS = 3_600;
 const COUNTDOWN_STEP_MS = 900;
 
@@ -414,8 +414,9 @@ export class GameScene extends BaseScene {
       this.playSoundEffect('onFire', {
         volume: 0.9,
         channel: 'answer',
-        duckMusicMs: 1900,
-        duckVolume: 0.07
+        duckMusicMs: 2050,
+        duckVolume: 0.07,
+        exclusive: true
       });
       return;
     }

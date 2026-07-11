@@ -107,7 +107,7 @@ export class LobbyScene extends BaseScene {
     this.settingsLayer?.destroy(true);
     const children: Phaser.GameObjects.GameObject[] = [];
 
-    children.push(this.add.text(1100, 112, 'HOST SETTINGS', {
+    children.push(this.add.text(1100, 124, 'HOST SETTINGS', {
       fontFamily: 'Arial Black', fontSize: '23px', color: '#ffffff'
     }).setOrigin(0.5));
 
@@ -134,7 +134,7 @@ export class LobbyScene extends BaseScene {
     ];
 
     rows.forEach((row, position) => {
-      const y = 143 + position * 57;
+      const y = 151 + position * 57;
       children.push(this.add.text(965, y, row.label, {
         fontFamily: 'Arial Black', fontSize: '13px', color: row.index === 4 ? '#ffd84d' : '#80eaff'
       }));

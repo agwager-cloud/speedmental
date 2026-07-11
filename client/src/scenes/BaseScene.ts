@@ -11,6 +11,7 @@ type SoundEffectOptions = {
   duckMusicMs?: number;
   duckVolume?: number;
   seekSeconds?: number;
+  exclusive?: boolean;
 };
 
 const SOUND_EFFECTS = {
@@ -47,6 +48,7 @@ export abstract class BaseScene extends Phaser.Scene {
   private set muted(value: boolean) { BaseScene.mutedState = value; }
   private sfxChannels = new Map<string, Phaser.Sound.BaseSound>();
   private sfxDelayTimers = new Set<Phaser.Time.TimerEvent>();
+  private exclusiveSfx?: Phaser.Sound.BaseSound;
 
   init(): void {
     this.sound.mute = this.muted;
@@ -223,13 +225,18 @@ export abstract class BaseScene extends Phaser.Scene {
     startMusic();
   }
 
-  protected playCorrectTone(): void { if (!this.muted) this.beep(820, 0.06, 0.08); }
-  protected playWrongTone(): void { if (!this.muted) this.beep(190, 0.08, 0.12); }
-  protected playClickTone(): void { if (!this.muted) this.beep(520, 0.025, 0.035); }
+  protected playCorrectTone(): void { if (!this.muted && !this.exclusiveSfx) this.beep(820, 0.06, 0.08); }
+  protected playWrongTone(): void { if (!this.muted && !this.exclusiveSfx) this.beep(190, 0.08, 0.12); }
+  protected playClickTone(): void { if (!this.muted && !this.exclusiveSfx) this.beep(520, 0.025, 0.035); }
 
   protected playSoundEffect(key: SoundEffectKey, options: SoundEffectOptions = {}): void {
     const start = () => {
       if (this.muted || this.sound.mute || !this.cache.audio.exists(key)) return;
+
+      // The On Fire announcer is an exclusive celebration. While it is active,
+      // ignore other cues instead of cutting the phrase short or stacking audio.
+      if (this.exclusiveSfx && !options.exclusive) return;
+      if (options.exclusive) this.stopAllSoundEffects();
 
       const channel = options.channel ?? key;
       this.stopSoundEffectChannel(channel);
@@ -243,9 +250,11 @@ export abstract class BaseScene extends Phaser.Scene {
         loop: false
       });
       this.sfxChannels.set(channel, sound);
+      if (options.exclusive) this.exclusiveSfx = sound;
 
       const cleanup = () => {
         if (this.sfxChannels.get(channel) === sound) this.sfxChannels.delete(channel);
+        if (this.exclusiveSfx === sound) this.exclusiveSfx = undefined;
         if (sound.isPlaying) sound.stop();
         sound.destroy();
       };
@@ -269,6 +278,7 @@ export abstract class BaseScene extends Phaser.Scene {
     const sound = this.sfxChannels.get(channel);
     if (!sound) return;
     this.sfxChannels.delete(channel);
+    if (this.exclusiveSfx === sound) this.exclusiveSfx = undefined;
     if (sound.isPlaying) sound.stop();
     sound.destroy();
   }
@@ -319,9 +329,9 @@ export abstract class BaseScene extends Phaser.Scene {
     const snap = this.snapshot ?? net.snapshot;
     if (!snap) return;
     const blocker = this.add.rectangle(640, 360, 1280, 720, 0x000000, 0.72).setInteractive();
-    const panel = addPanel(this, 640, 360, 850, 590, 0.98);
+    const panel = addPanel(this, 640, 360, 960, 590, 0.98);
     const title = this.add.text(640, 94, 'MANAGE PLAYERS', { fontFamily: 'Arial Black', fontSize: '34px', color: '#ffffff' }).setOrigin(0.5);
-    const close = addButton(this, 985, 94, 120, 44, 'CLOSE', () => this.toggleManageOverlay(), COLORS.red, 16);
+    const close = addButton(this, 1040, 94, 120, 44, 'CLOSE', () => this.toggleManageOverlay(), COLORS.red, 16);
     const children: Phaser.GameObjects.GameObject[] = [blocker, panel, title, close];
     const players = [...snap.players].sort((a, b) => a.name.localeCompare(b.name));
     players.forEach((p, index) => {

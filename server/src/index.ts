@@ -3,6 +3,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { ClientMessage, GameSettings, Player, Question, Room, TestBotCount } from './types.js';
 
+const ROUND_COUNTDOWN_MS = 3_600;
+const GAME_TICK_MS = 50;
+
 const PORT = Number(process.env.PORT ?? 2567);
 const rooms = new Map<string, Room>();
 const socketPlayer = new Map<WebSocket, { roomCode: string; playerId: string }>();
@@ -356,7 +359,7 @@ function resetAndStart(room: Room): void {
 
 function startRound(room: Room): void {
   room.phase = 'countdown';
-  room.roundStartAt = Date.now() + 4000;
+  room.roundStartAt = Date.now() + ROUND_COUNTDOWN_MS;
   room.roundEndAt = room.roundStartAt + room.settings.durationSeconds * 1000;
   for (const p of room.players.values()) {
     p.roundScore = 0;
@@ -742,7 +745,7 @@ setInterval(() => {
     if (ensureRoomHost(room, now)) broadcastState(room);
     if (room.emptySince && now - room.emptySince > 10 * 60 * 1000) rooms.delete(room.code);
   }
-}, 250);
+}, GAME_TICK_MS);
 
 setInterval(() => {
   for (const ws of wss.clients) {
