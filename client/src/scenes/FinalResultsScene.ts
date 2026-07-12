@@ -66,7 +66,7 @@ export class FinalResultsScene extends BaseScene {
         volume: 0.88,
         channel: 'final-results',
         duckMusicMs: 1850,
-        duckVolume: 0.07
+        duckVolume: 0.13
       });
     }
     this.prepareParticipationAward(state);

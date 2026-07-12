@@ -26,7 +26,7 @@ export class StartScene extends BaseScene {
   constructor() { super('StartScene'); }
 
   preload(): void {
-    this.load.image('backgroundTitle', 'assets/backgroundTitle.jpg');
+    this.load.image('backgroundTitle', 'assets/backgroundTitle.jpg?v=25');
     if (!this.cache.audio.exists('backgroundMusic')) {
       this.load.audio('backgroundMusic', 'assets/background.mp3');
     }
@@ -378,7 +378,8 @@ export class StartScene extends BaseScene {
 
   private joinGame(): void {
     const name = this.getName();
-    const code = (this.roomInput?.value ?? '').trim();
+    const code = (this.roomInput?.value ?? '').replace(/\D/g, '').slice(0, 5);
+    if (this.roomInput) this.roomInput.value = code;
     if (name.length < 2) {
       this.showToast('Please enter a name with at least 2 characters.', COLORS.red);
       return;

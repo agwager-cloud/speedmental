@@ -36,7 +36,7 @@ export type SoundEffectKey = keyof typeof SOUND_EFFECTS;
 export abstract class BaseScene extends Phaser.Scene {
   private static backgroundMusic?: Phaser.Sound.BaseSound;
   private static waitingForAudioUnlock = false;
-  private static readonly musicBaseVolume = 0.24;
+  private static readonly musicBaseVolume = 0.30;
   private static musicDuckToken = 0;
   private static mutedState = localStorage.getItem('speedmental_muted') === '1';
   protected snapshot: RoomSnapshot | null = null;
@@ -44,6 +44,7 @@ export abstract class BaseScene extends Phaser.Scene {
   private manageOverlay?: Phaser.GameObjects.Container;
   private startOverOverlay?: Phaser.GameObjects.Container;
   private toast?: Phaser.GameObjects.Container;
+  private roomCodeTexts: Array<{ text: Phaser.GameObjects.Text; maxWidth: number }> = [];
   private get muted(): boolean { return BaseScene.mutedState; }
   private set muted(value: boolean) { BaseScene.mutedState = value; }
   private sfxChannels = new Map<string, Phaser.Sound.BaseSound>();
@@ -51,6 +52,11 @@ export abstract class BaseScene extends Phaser.Scene {
   private exclusiveSfx?: Phaser.Sound.BaseSound;
 
   init(): void {
+    // Phaser scene instances are reused. Always seed each new scene entry from
+    // the NetClient's current authoritative room instead of retaining a room
+    // snapshot from an earlier game.
+    this.snapshot = net.snapshot;
+    this.roomCodeTexts = [];
     this.sound.mute = this.muted;
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.stopAllSoundEffects());
   }
@@ -84,6 +90,7 @@ export abstract class BaseScene extends Phaser.Scene {
     this.snapshot = net.snapshot;
     const onState = (state: RoomSnapshot) => {
       this.snapshot = state;
+      this.updateRoomCodeBadges(state.roomCode);
       this.onState(state);
       this.routeForPhase(state);
     };
@@ -143,7 +150,9 @@ export abstract class BaseScene extends Phaser.Scene {
 
 
   protected createRoomCodeBadge(x: number, y: number, width = 205): Phaser.GameObjects.Container {
-    const code = this.snapshot?.roomCode || net.roomCode || '-----';
+    // Prefer the NetClient's current room. `this.snapshot` can otherwise be a
+    // previous room because Phaser reuses scene instances between games.
+    const code = net.snapshot?.roomCode || net.roomCode || this.snapshot?.roomCode || '-----';
     const height = 44;
     const shadow = this.add.rectangle(0, 5, width, height, 0x000000, 0.3);
     const bg = this.add.rectangle(0, 0, width, height, 0x102f72, 0.98)
@@ -153,7 +162,17 @@ export abstract class BaseScene extends Phaser.Scene {
       stroke: '#071943', strokeThickness: 4
     }).setOrigin(0.5);
     fitText(text, width - 18, 20, 15);
+    this.roomCodeTexts.push({ text, maxWidth: width - 18 });
     return this.add.container(x, y, [shadow, bg, text]).setDepth(950);
+  }
+
+  private updateRoomCodeBadges(roomCode: string): void {
+    const code = /^\d{5}$/.test(roomCode) ? roomCode : '-----';
+    this.roomCodeTexts = this.roomCodeTexts.filter(({ text }) => text.active);
+    for (const { text, maxWidth } of this.roomCodeTexts) {
+      text.setText(`ROOM ${code}`);
+      fitText(text, maxWidth, 20, 15);
+    }
   }
 
   protected createTopControls(): void {
@@ -242,7 +261,7 @@ export abstract class BaseScene extends Phaser.Scene {
       this.stopSoundEffectChannel(channel);
 
       if (options.duckMusicMs && options.duckMusicMs > 0) {
-        this.duckBackgroundMusic(options.duckMusicMs, options.duckVolume ?? 0.11);
+        this.duckBackgroundMusic(options.duckMusicMs, options.duckVolume ?? 0.17);
       }
 
       const sound = this.sound.add(key, {

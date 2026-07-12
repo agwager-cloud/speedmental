@@ -62,9 +62,9 @@ export interface Room {
 }
 
 export type ClientMessage =
-  | { type: 'host_room'; name: string }
-  | { type: 'join_room'; name: string; roomCode: string }
-  | { type: 'resume'; roomCode: string; playerId: string; sessionToken: string }
+  | { type: 'host_room'; name: string; requestId?: string }
+  | { type: 'join_room'; name: string; roomCode: string; requestId?: string }
+  | { type: 'resume'; roomCode: string; playerId: string; sessionToken: string; requestId?: string }
   | { type: 'update_settings'; settings: GameSettings }
   | { type: 'start_game' }
   | { type: 'next_round' }

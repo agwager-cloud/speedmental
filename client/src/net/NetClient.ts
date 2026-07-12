@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import type { ClientMessage, RoomSnapshot, ServerMessage } from '../types';
 
 type SessionRecord = { roomCode: string; playerId: string; sessionToken: string };
+type FreshRoomRequest = Extract<ClientMessage, { type: 'host_room' | 'join_room' }>;
 
 const CONNECT_ATTEMPT_TIMEOUT_MS = 70_000;
 const RECONNECT_DELAY_MS = 2_000;
@@ -12,6 +13,8 @@ class NetClient extends Phaser.Events.EventEmitter {
   private connectTimeout: number | null = null;
   private deliberateClose = false;
   private session: SessionRecord | null = null;
+  private pendingFreshRoomRequest: FreshRoomRequest | null = null;
+  private pendingResumeRequestId = '';
   private wakeStartedAt = 0;
   private healthProbe: Promise<void> | null = null;
   public snapshot: RoomSnapshot | null = null;
@@ -27,6 +30,13 @@ class NetClient extends Phaser.Events.EventEmitter {
     if (stored) {
       try { this.session = JSON.parse(stored) as SessionRecord; } catch { this.session = null; }
     }
+  }
+
+  private createRequestId(): string {
+    try {
+      if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    } catch { /* fallback below */ }
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
   }
 
   private getSocketUrl(): string {
@@ -87,7 +97,16 @@ class NetClient extends Phaser.Events.EventEmitter {
       this.connected = true;
       this.wakeStartedAt = 0;
       this.emit('connection', true);
-      if (this.session) this.send({ type: 'resume', ...this.session });
+
+      // A host/join request survives a brief socket drop. The server treats the
+      // requestId idempotently, so replaying it cannot create a second room or
+      // duplicate player. Otherwise, restore the current session as normal.
+      if (this.pendingFreshRoomRequest) {
+        this.send(this.pendingFreshRoomRequest);
+      } else if (this.session) {
+        this.pendingResumeRequestId = this.createRequestId();
+        this.send({ type: 'resume', ...this.session, requestId: this.pendingResumeRequestId });
+      }
     });
 
     socket.addEventListener('message', (event) => {
@@ -105,6 +124,7 @@ class NetClient extends Phaser.Events.EventEmitter {
       this.connectTimeout = null;
       this.socket = null;
       this.connected = false;
+      this.pendingResumeRequestId = '';
       this.emit('connection', false);
       if (!this.deliberateClose) this.scheduleReconnect();
     });
@@ -127,9 +147,29 @@ class NetClient extends Phaser.Events.EventEmitter {
     this.clockOffsetMs = serverNow - Date.now();
   }
 
+  private isExpectedResponse(requestId?: string): boolean {
+    if (this.pendingFreshRoomRequest) {
+      return Boolean(requestId) && requestId === this.pendingFreshRoomRequest.requestId;
+    }
+    if (this.pendingResumeRequestId) {
+      return !requestId || requestId === this.pendingResumeRequestId;
+    }
+    return true;
+  }
+
   private handle(msg: ServerMessage): void {
     if ('serverNow' in msg) this.syncClock(msg.serverNow);
+
     if (msg.type === 'welcome') {
+      if (!this.isExpectedResponse(msg.requestId)) return;
+
+      if (
+        this.pendingFreshRoomRequest?.type === 'join_room'
+        && msg.roomCode !== this.pendingFreshRoomRequest.roomCode
+      ) return;
+
+      this.pendingFreshRoomRequest = null;
+      this.pendingResumeRequestId = '';
       this.playerId = msg.playerId;
       this.roomCode = msg.roomCode;
       this.isHost = msg.isHost;
@@ -138,26 +178,46 @@ class NetClient extends Phaser.Events.EventEmitter {
       this.emit('welcome', msg);
       return;
     }
+
     if (msg.type === 'state') {
-      this.snapshot = msg.state;
-      this.roomCode = msg.state.roomCode;
+      // A single WebSocket must never be allowed to change rooms because an old
+      // room broadcasts a late snapshot. Accept only the room/player confirmed
+      // by the latest welcome message.
+      if (!this.playerId || !this.roomCode) return;
+      if (msg.state.roomCode !== this.roomCode) return;
       const me = msg.state.players.find((p) => p.id === this.playerId);
-      if (me) this.isHost = me.isHost;
+      if (!me) return;
+
+      this.snapshot = msg.state;
+      this.isHost = me.isHost;
       this.emit('state', msg.state);
       return;
     }
+
     if (msg.type === 'input_result') {
       this.emit('input_result', msg);
       return;
     }
+
     if (msg.type === 'kicked') {
       this.clearSession();
       this.emit('kicked', msg.message);
       return;
     }
+
     if (msg.type === 'error') {
+      if (!this.isExpectedResponse(msg.requestId)) return;
+
+      const wasFreshRequest = Boolean(
+        this.pendingFreshRoomRequest
+        && (!msg.requestId || msg.requestId === this.pendingFreshRoomRequest.requestId)
+      );
       const resumeFailed = msg.message.toLowerCase().includes('resume session');
-      if (resumeFailed) {
+
+      if (wasFreshRequest) this.pendingFreshRoomRequest = null;
+      if (!msg.requestId || msg.requestId === this.pendingResumeRequestId) this.pendingResumeRequestId = '';
+
+      if (resumeFailed && !wasFreshRequest) {
         this.clearSession();
         this.emit('session_lost', msg.message);
       }
@@ -179,16 +239,32 @@ class NetClient extends Phaser.Events.EventEmitter {
 
   hostRoom(name: string): boolean {
     this.clearSession();
-    return this.send({ type: 'host_room', name });
+    const request: FreshRoomRequest = {
+      type: 'host_room',
+      name,
+      requestId: this.createRequestId()
+    };
+    this.pendingFreshRoomRequest = request;
+    return this.send(request);
   }
 
   joinRoom(name: string, roomCode: string): boolean {
+    const normalisedCode = String(roomCode ?? '').replace(/\D/g, '').slice(0, 5);
     this.clearSession();
-    return this.send({ type: 'join_room', name, roomCode });
+    const request: FreshRoomRequest = {
+      type: 'join_room',
+      name,
+      roomCode: normalisedCode,
+      requestId: this.createRequestId()
+    };
+    this.pendingFreshRoomRequest = request;
+    return this.send(request);
   }
 
   clearSession(): void {
     this.session = null;
+    this.pendingFreshRoomRequest = null;
+    this.pendingResumeRequestId = '';
     this.snapshot = null;
     this.playerId = '';
     this.roomCode = '';

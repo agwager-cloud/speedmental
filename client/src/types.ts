@@ -53,7 +53,7 @@ export interface RoomSnapshot {
 }
 
 export type ServerMessage =
-  | { type: 'welcome'; playerId: string; sessionToken: string; roomCode: string; isHost: boolean; serverNow: number }
+  | { type: 'welcome'; playerId: string; sessionToken: string; roomCode: string; isHost: boolean; requestId?: string; serverNow: number }
   | { type: 'state'; state: RoomSnapshot }
   | {
       type: 'input_result';
@@ -68,13 +68,13 @@ export type ServerMessage =
       question?: QuestionView;
       serverNow: number;
     }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; requestId?: string }
   | { type: 'kicked'; message: string };
 
 export type ClientMessage =
-  | { type: 'host_room'; name: string }
-  | { type: 'join_room'; name: string; roomCode: string }
-  | { type: 'resume'; roomCode: string; playerId: string; sessionToken: string }
+  | { type: 'host_room'; name: string; requestId: string }
+  | { type: 'join_room'; name: string; roomCode: string; requestId: string }
+  | { type: 'resume'; roomCode: string; playerId: string; sessionToken: string; requestId: string }
   | { type: 'update_settings'; settings: GameSettings }
   | { type: 'start_game' }
   | { type: 'next_round' }

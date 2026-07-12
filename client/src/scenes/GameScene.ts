@@ -341,7 +341,7 @@ export class GameScene extends BaseScene {
           volume: 0.78,
           channel: 'answer',
           duckMusicMs: 1150,
-          duckVolume: 0.1
+          duckVolume: 0.16
         });
       } else {
         this.playWrongTone();
@@ -398,7 +398,7 @@ export class GameScene extends BaseScene {
           channel: 'round-cue',
           seekSeconds: elapsed / 1000,
           duckMusicMs: Math.max(500, COUNTDOWN_AUDIO_LENGTH_MS - elapsed),
-          duckVolume: 0.09
+          duckVolume: 0.15
         });
       }
     }
@@ -409,7 +409,7 @@ export class GameScene extends BaseScene {
         volume: 0.86,
         channel: 'round-cue',
         duckMusicMs: 1100,
-        duckVolume: 0.08
+        duckVolume: 0.14
       });
     }
   }
@@ -420,7 +420,7 @@ export class GameScene extends BaseScene {
         volume: 0.9,
         channel: 'answer',
         duckMusicMs: 2050,
-        duckVolume: 0.07,
+        duckVolume: 0.13,
         exclusive: true
       });
       return;
@@ -430,7 +430,7 @@ export class GameScene extends BaseScene {
         volume: 0.84,
         channel: 'answer',
         duckMusicMs: 1050,
-        duckVolume: 0.09
+        duckVolume: 0.15
       });
       return;
     }
@@ -439,7 +439,7 @@ export class GameScene extends BaseScene {
         volume: 0.8,
         channel: 'answer',
         duckMusicMs: 600,
-        duckVolume: 0.11
+        duckVolume: 0.17
       });
       return;
     }
@@ -447,7 +447,7 @@ export class GameScene extends BaseScene {
       volume: 0.74,
       channel: 'answer',
       duckMusicMs: 380,
-      duckVolume: 0.14
+      duckVolume: 0.20
     });
   }
 
@@ -604,7 +604,7 @@ export class GameScene extends BaseScene {
         volume: 0.42,
         channel: 'field-movement',
         duckMusicMs: 900,
-        duckVolume: 0.16
+        duckVolume: 0.20
       });
     }
     this.previousVisibleOrder = visibleOrder;
@@ -840,7 +840,7 @@ export class GameScene extends BaseScene {
         volume: 0.82,
         channel: 'race-moment',
         duckMusicMs: 2100,
-        duckVolume: 0.08
+        duckVolume: 0.14
       });
     }
     if (!this.raceEventActive && this.eventBannerBg && this.eventBannerText) {
@@ -874,7 +874,7 @@ export class GameScene extends BaseScene {
         channel: 'race-event',
         delayMs: 180,
         duckMusicMs: 1050,
-        duckVolume: 0.09
+        duckVolume: 0.15
       });
     }
     this.raceEventTimer?.remove(false);

@@ -36,7 +36,7 @@ export class RoundResultsScene extends BaseScene {
         volume: 0.8,
         channel: 'results-main',
         duckMusicMs: 1650,
-        duckVolume: 0.07
+        duckVolume: 0.13
       });
       if (me?.beatPersonalBest) {
         this.playSoundEffect('personalBest', {
@@ -44,7 +44,7 @@ export class RoundResultsScene extends BaseScene {
           channel: 'results-award',
           delayMs: 1600,
           duckMusicMs: 950,
-          duckVolume: 0.08
+          duckVolume: 0.14
         });
       }
     }

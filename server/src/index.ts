@@ -9,9 +9,11 @@ const GAME_TICK_MS = 50;
 const PORT = Number(process.env.PORT ?? 2567);
 const rooms = new Map<string, Room>();
 const socketPlayer = new Map<WebSocket, { roomCode: string; playerId: string }>();
+const roomRequestCache = new Map<string, { roomCode: string; playerId: string; expiresAt: number }>();
 const operations = ['Addition', 'Subtraction', 'Multiplication', 'Division'];
 const BOT_COUNTS: TestBotCount[] = [0, 5, 10, 20];
 const HOST_RECONNECT_GRACE_MS = 20_000;
+const ROOM_REQUEST_CACHE_MS = 2 * 60_000;
 const BOT_NAMES = [
   'Bot Bolt', 'Bot Nova', 'Bot Dash', 'Bot Pixel', 'Bot Comet',
   'Bot Turbo', 'Bot Flash', 'Bot Rocket', 'Bot Zoom', 'Bot Spark',
@@ -49,9 +51,9 @@ wss.on('connection', (ws) => {
 });
 
 function handleMessage(ws: WebSocket, msg: ClientMessage): void {
-  if (msg.type === 'host_room') return hostRoom(ws, msg.name);
-  if (msg.type === 'join_room') return joinRoom(ws, msg.name, msg.roomCode);
-  if (msg.type === 'resume') return resume(ws, msg.roomCode, msg.playerId, msg.sessionToken);
+  if (msg.type === 'host_room') return hostRoom(ws, msg.name, msg.requestId);
+  if (msg.type === 'join_room') return joinRoom(ws, msg.name, msg.roomCode, msg.requestId);
+  if (msg.type === 'resume') return resume(ws, msg.roomCode, msg.playerId, msg.sessionToken, msg.requestId);
 
   const ctx = socketPlayer.get(ws);
   if (!ctx) return error(ws, 'You are not currently inside a room.');
@@ -109,9 +111,18 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
   }
 }
 
-function hostRoom(ws: WebSocket, rawName: string): void {
+function hostRoom(ws: WebSocket, rawName: string, rawRequestId?: string): void {
+  const requestId = sanitiseRequestId(rawRequestId);
+  if (requestId && replayRoomRequest(ws, requestId)) return;
+
   const name = sanitiseName(rawName);
-  if (!name) return error(ws, 'Please enter a valid name.');
+  if (!name) return error(ws, 'Please enter a valid name.', requestId);
+
+  // An iPad tab can still have a resumable room in sessionStorage when the
+  // teacher or student deliberately starts a fresh room. A WebSocket is only
+  // allowed to belong to one player in one room, so leave the old room first.
+  detachSocketFromCurrentRoom(ws, true);
+
   const code = makeRoomCode();
   const room: Room = {
     code,
@@ -136,42 +147,74 @@ function hostRoom(ws: WebSocket, rawName: string): void {
   const player = createPlayer(name, true, 0, ws, false, false, 0);
   room.players.set(player.id, player);
   socketPlayer.set(ws, { roomCode: code, playerId: player.id });
-  welcome(ws, player, room);
+  rememberRoomRequest(requestId, room, player);
+  welcome(ws, player, room, requestId);
   broadcastState(room);
 }
 
-function joinRoom(ws: WebSocket, rawName: string, roomCode: string): void {
-  const room = rooms.get(roomCode);
-  if (!room) return error(ws, 'Room not found. Check the 5-digit code.');
-  if (room.phase === 'finalResults') return error(ws, 'This game has finished. Ask the host to return to the lobby.');
+function joinRoom(ws: WebSocket, rawName: string, rawRoomCode: string, rawRequestId?: string): void {
+  const requestId = sanitiseRequestId(rawRequestId);
+  if (requestId && replayRoomRequest(ws, requestId)) return;
 
+  const roomCode = normaliseRoomCode(rawRoomCode);
   const name = sanitiseName(rawName);
-  if (!name) return error(ws, 'Please enter a valid name.');
+  if (!name) return error(ws, 'Please enter a valid name.', requestId);
+  if (!/^\d{5}$/.test(roomCode)) return error(ws, 'Room codes must contain exactly 5 digits.', requestId);
+
+  // Explicitly joining a code cancels any automatic resume from an older room.
+  // This prevents the same socket receiving broadcasts from two rooms.
+  detachSocketFromCurrentRoom(ws, true);
+
+  const room = rooms.get(roomCode);
+  if (!room) return error(ws, 'Room not found. Check the 5-digit code.', requestId);
+  if (room.phase === 'finalResults') {
+    return error(ws, 'This game has finished. Ask the host to return to the lobby.', requestId);
+  }
+
   if ([...room.players.values()].some((p) => p.name.toLowerCase() === name.toLowerCase())) {
-    return error(ws, 'That name is already being used in this room.');
+    return error(ws, 'That name is already being used in this room.', requestId);
   }
 
   makeSpaceForHuman(room);
-  if (room.players.size >= 40) return error(ws, 'This room is full.');
+  if (room.players.size >= 40) return error(ws, 'This room is full.', requestId);
 
   const waitingForNextRound = room.phase !== 'lobby';
   const player = createPlayer(name, false, room.players.size, ws, waitingForNextRound, false, 0);
   room.players.set(player.id, player);
   socketPlayer.set(ws, { roomCode, playerId: player.id });
-  welcome(ws, player, room);
+  rememberRoomRequest(requestId, room, player);
+  welcome(ws, player, room, requestId);
   broadcastState(room);
 }
 
-function resume(ws: WebSocket, roomCode: string, playerId: string, sessionToken: string): void {
+function resume(
+  ws: WebSocket,
+  rawRoomCode: string,
+  playerId: string,
+  sessionToken: string,
+  rawRequestId?: string
+): void {
+  const requestId = sanitiseRequestId(rawRequestId);
+  const roomCode = normaliseRoomCode(rawRoomCode);
   const room = rooms.get(roomCode);
   const player = room?.players.get(playerId);
   if (!room || !player || player.isBot || player.sessionToken !== sessionToken) {
-    return error(ws, 'Resume session was not found.');
+    return error(ws, 'Resume session was not found.', requestId);
   }
+
+  const current = socketPlayer.get(ws);
+  const alreadyTarget = current?.roomCode === roomCode && current.playerId === playerId && player.socket === ws;
+  if (!alreadyTarget) detachSocketFromCurrentRoom(ws, true);
 
   // A browser refresh can open the replacement WebSocket before the old socket
   // has emitted its close event. Retire the old mapping first so its delayed
   // close cannot mark the newly resumed player as disconnected or remove host.
+  attachPlayerSocket(ws, room, player);
+  welcome(ws, player, room, requestId);
+  broadcastState(room);
+}
+
+function attachPlayerSocket(ws: WebSocket, room: Room, player: Player): void {
   const previousSocket = player.socket;
   if (previousSocket && previousSocket !== ws) {
     socketPlayer.delete(previousSocket);
@@ -182,9 +225,64 @@ function resume(ws: WebSocket, roomCode: string, playerId: string, sessionToken:
   player.connected = true;
   player.disconnectedAt = null;
   room.emptySince = null;
-  socketPlayer.set(ws, { roomCode, playerId });
-  welcome(ws, player, room);
+  socketPlayer.set(ws, { roomCode: room.code, playerId: player.id });
+}
+
+function detachSocketFromCurrentRoom(ws: WebSocket, removePlayer: boolean): void {
+  const ctx = socketPlayer.get(ws);
+  if (!ctx) return;
+  socketPlayer.delete(ws);
+
+  const room = rooms.get(ctx.roomCode);
+  const player = room?.players.get(ctx.playerId);
+  if (!room || !player || player.socket !== ws) return;
+
+  player.socket = null;
+  player.connected = false;
+  player.disconnectedAt = Date.now();
+
+  if (removePlayer) room.players.delete(player.id);
+
+  const connectedHumans = [...room.players.values()].filter((p) => !p.isBot && p.connected);
+  room.emptySince = connectedHumans.length === 0 ? Date.now() : null;
+  if (removePlayer) ensureRoomHost(room, Date.now());
   broadcastState(room);
+}
+
+function rememberRoomRequest(requestId: string, room: Room, player: Player): void {
+  if (!requestId) return;
+  roomRequestCache.set(requestId, {
+    roomCode: room.code,
+    playerId: player.id,
+    expiresAt: Date.now() + ROOM_REQUEST_CACHE_MS
+  });
+}
+
+function replayRoomRequest(ws: WebSocket, requestId: string): boolean {
+  const cached = roomRequestCache.get(requestId);
+  if (!cached) return false;
+  if (cached.expiresAt <= Date.now()) {
+    roomRequestCache.delete(requestId);
+    return false;
+  }
+
+  const room = rooms.get(cached.roomCode);
+  const player = room?.players.get(cached.playerId);
+  if (!room || !player || player.isBot) {
+    roomRequestCache.delete(requestId);
+    return false;
+  }
+
+  const current = socketPlayer.get(ws);
+  const alreadyTarget = current?.roomCode === room.code && current.playerId === player.id && player.socket === ws;
+  if (!alreadyTarget) {
+    detachSocketFromCurrentRoom(ws, true);
+    attachPlayerSocket(ws, room, player);
+  }
+
+  welcome(ws, player, room, requestId);
+  broadcastState(room);
+  return true;
 }
 
 function createPlayer(
@@ -732,13 +830,14 @@ function ensureRoomHost(room: Room, now: number): boolean {
   return true;
 }
 
-function welcome(ws: WebSocket, player: Player, room: Room): void {
+function welcome(ws: WebSocket, player: Player, room: Room, requestId = ''): void {
   send(ws, {
     type: 'welcome',
     playerId: player.id,
     sessionToken: player.sessionToken,
     roomCode: room.code,
     isHost: player.isHost,
+    ...(requestId ? { requestId } : {}),
     serverNow: Date.now()
   });
 }
@@ -747,8 +846,17 @@ function send(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
 }
 
-function error(ws: WebSocket, message: string): void { send(ws, { type: 'error', message }); }
+function error(ws: WebSocket, message: string, requestId = ''): void {
+  send(ws, { type: 'error', message, ...(requestId ? { requestId } : {}) });
+}
 function rand(min: number, max: number): number { return Math.floor(Math.random() * (max - min + 1)) + min; }
+function normaliseRoomCode(value: string): string {
+  return String(value ?? '').replace(/\D/g, '').slice(0, 5);
+}
+function sanitiseRequestId(value?: string): string {
+  const id = String(value ?? '').trim();
+  return /^[A-Za-z0-9-]{8,128}$/.test(id) ? id : '';
+}
 function sanitiseName(value: string): string {
   const cleaned = String(value ?? '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 16);
   return cleaned.length >= 2 ? cleaned : '';
@@ -774,6 +882,9 @@ function makeRoomCode(): string {
 
 setInterval(() => {
   const now = Date.now();
+  for (const [requestId, cached] of roomRequestCache) {
+    if (cached.expiresAt <= now) roomRequestCache.delete(requestId);
+  }
   for (const room of rooms.values()) {
     if (room.phase === 'countdown' && room.roundStartAt && now >= room.roundStartAt) {
       room.phase = 'playing';
