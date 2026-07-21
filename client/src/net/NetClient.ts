@@ -4,8 +4,10 @@ import type { ClientMessage, RoomSnapshot, ServerMessage } from '../types';
 type SessionRecord = { roomCode: string; playerId: string; sessionToken: string };
 type FreshRoomRequest = Extract<ClientMessage, { type: 'host_room' | 'join_room' }>;
 
-const CONNECT_ATTEMPT_TIMEOUT_MS = 70_000;
-const RECONNECT_DELAY_MS = 2_000;
+const DEFAULT_PRODUCTION_SOCKET_URL = 'wss://speedmental.onrender.com';
+const SOCKET_ATTEMPT_TIMEOUT_MS = 15_000;
+const STATUS_PROBE_TIMEOUT_MS = 4_000;
+const RECONNECT_DELAY_MS = 2_500;
 
 class NetClient extends Phaser.Events.EventEmitter {
   private socket: WebSocket | null = null;
@@ -15,8 +17,10 @@ class NetClient extends Phaser.Events.EventEmitter {
   private session: SessionRecord | null = null;
   private pendingFreshRoomRequest: FreshRoomRequest | null = null;
   private pendingResumeRequestId = '';
+  private ignoredRequestIds = new Set<string>();
   private wakeStartedAt = 0;
-  private healthProbe: Promise<void> | null = null;
+  private statusProbe: Promise<void> | null = null;
+  private statusProbeIndex = 0;
   public snapshot: RoomSnapshot | null = null;
   public playerId = '';
   public roomCode = '';
@@ -39,28 +43,63 @@ class NetClient extends Phaser.Events.EventEmitter {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
   }
 
+  private isLocalHostname(hostname: string): boolean {
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') return true;
+    if (hostname.endsWith('.local')) return true;
+    if (/^10\./.test(hostname) || /^192\.168\./.test(hostname)) return true;
+    const match = hostname.match(/^172\.(\d+)\./);
+    return Boolean(match && Number(match[1]) >= 16 && Number(match[1]) <= 31);
+  }
+
+  private normaliseSocketUrl(value: string): string {
+    const trimmed = value.trim().replace(/\/$/, '');
+    if (trimmed.startsWith('https://')) return `wss://${trimmed.slice('https://'.length)}`;
+    if (trimmed.startsWith('http://')) return `ws://${trimmed.slice('http://'.length)}`;
+    return trimmed;
+  }
+
   private getSocketUrl(): string {
-    const configured = import.meta.env.VITE_SERVER_URL as string | undefined;
-    if (configured) return configured;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const configured = String(import.meta.env.VITE_SERVER_URL ?? '').trim();
+    if (configured) return this.normaliseSocketUrl(configured);
+
     const host = window.location.hostname || 'localhost';
-    return `${protocol}//${host}:2567`;
+    if (this.isLocalHostname(host)) {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${protocol}//${host}:2567`;
+    }
+
+    // Never fall back to the itch.io iframe hostname. A production build made
+    // without .env.production must still connect to the real Render server.
+    return DEFAULT_PRODUCTION_SOCKET_URL;
   }
 
-  private getHealthUrl(): string {
-    const url = new URL(this.getSocketUrl());
-    url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
-    url.pathname = '/';
-    url.search = '';
-    url.hash = '';
-    return url.toString();
+  private getStatusUrls(): string[] {
+    const base = new URL(this.getSocketUrl());
+    base.protocol = base.protocol === 'wss:' ? 'https:' : 'http:';
+    base.search = '';
+    base.hash = '';
+
+    const status = new URL(base.toString());
+    status.pathname = '/api/status';
+    const root = new URL(base.toString());
+    root.pathname = '/';
+    return [status.toString(), root.toString()];
   }
 
-  private probeServerHealth(): void {
-    if (this.healthProbe) return;
+  /**
+   * Best-effort only. Some school browser extensions block background fetches
+   * even while allowing the secure WebSocket. A failed probe must therefore
+   * never prevent or delay the real classroom connection.
+   */
+  private probeServerStatus(): void {
+    if (this.statusProbe) return;
+    const urls = this.getStatusUrls();
+    const url = urls[this.statusProbeIndex % urls.length];
+    this.statusProbeIndex += 1;
+
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), CONNECT_ATTEMPT_TIMEOUT_MS);
-    this.healthProbe = fetch(this.getHealthUrl(), {
+    const timeout = window.setTimeout(() => controller.abort(), STATUS_PROBE_TIMEOUT_MS);
+    this.statusProbe = fetch(url, {
       method: 'GET',
       cache: 'no-store',
       signal: controller.signal
@@ -69,7 +108,7 @@ class NetClient extends Phaser.Events.EventEmitter {
       .catch(() => undefined)
       .finally(() => {
         window.clearTimeout(timeout);
-        this.healthProbe = null;
+        this.statusProbe = null;
       });
   }
 
@@ -79,7 +118,7 @@ class NetClient extends Phaser.Events.EventEmitter {
     this.deliberateClose = false;
     if (!this.wakeStartedAt) this.wakeStartedAt = Date.now();
     this.emit('connection_progress', Date.now() - this.wakeStartedAt);
-    this.probeServerHealth();
+    this.probeServerStatus();
 
     const socket = new WebSocket(this.getSocketUrl());
     this.socket = socket;
@@ -87,8 +126,8 @@ class NetClient extends Phaser.Events.EventEmitter {
     if (this.connectTimeout !== null) window.clearTimeout(this.connectTimeout);
     this.connectTimeout = window.setTimeout(() => {
       if (this.socket !== socket || socket.readyState !== WebSocket.CONNECTING) return;
-      try { socket.close(); } catch { /* browser will finish timing out */ }
-    }, CONNECT_ATTEMPT_TIMEOUT_MS);
+      try { socket.close(); } catch { /* browser will complete the failed attempt */ }
+    }, SOCKET_ATTEMPT_TIMEOUT_MS);
 
     socket.addEventListener('open', () => {
       if (this.socket !== socket) return;
@@ -98,14 +137,14 @@ class NetClient extends Phaser.Events.EventEmitter {
       this.wakeStartedAt = 0;
       this.emit('connection', true);
 
-      // A host/join request survives a brief socket drop. The server treats the
-      // requestId idempotently, so replaying it cannot create a second room or
-      // duplicate player. Otherwise, restore the current session as normal.
+      // Host/join requests are replayed with the same requestId. The server
+      // handles them idempotently, so a reconnect cannot create a second room or
+      // duplicate player.
       if (this.pendingFreshRoomRequest) {
-        this.send(this.pendingFreshRoomRequest);
+        this.sendOpenSocket(this.pendingFreshRoomRequest);
       } else if (this.session) {
         this.pendingResumeRequestId = this.createRequestId();
-        this.send({ type: 'resume', ...this.session, requestId: this.pendingResumeRequestId });
+        this.sendOpenSocket({ type: 'resume', ...this.session, requestId: this.pendingResumeRequestId });
       }
     });
 
@@ -117,8 +156,6 @@ class NetClient extends Phaser.Events.EventEmitter {
     });
 
     socket.addEventListener('close', () => {
-      // A delayed close from a replaced WebSocket must not disconnect the new
-      // active socket or start a second reconnect loop.
       if (this.socket !== socket) return;
       if (this.connectTimeout !== null) window.clearTimeout(this.connectTimeout);
       this.connectTimeout = null;
@@ -143,11 +180,22 @@ class NetClient extends Phaser.Events.EventEmitter {
     }, RECONNECT_DELAY_MS);
   }
 
+  private sendOpenSocket(message: ClientMessage): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private syncClock(serverNow: number): void {
     this.clockOffsetMs = serverNow - Date.now();
   }
 
   private isExpectedResponse(requestId?: string): boolean {
+    if (requestId && this.ignoredRequestIds.has(requestId)) return false;
     if (this.pendingFreshRoomRequest) {
       return Boolean(requestId) && requestId === this.pendingFreshRoomRequest.requestId;
     }
@@ -180,9 +228,6 @@ class NetClient extends Phaser.Events.EventEmitter {
     }
 
     if (msg.type === 'state') {
-      // A single WebSocket must never be allowed to change rooms because an old
-      // room broadcasts a late snapshot. Accept only the room/player confirmed
-      // by the latest welcome message.
       if (!this.playerId || !this.roomCode) return;
       if (msg.state.roomCode !== this.roomCode) return;
       const me = msg.state.players.find((p) => p.id === this.playerId);
@@ -228,37 +273,51 @@ class NetClient extends Phaser.Events.EventEmitter {
   now(): number { return Date.now() + this.clockOffsetMs; }
 
   send(message: ClientMessage): boolean {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-      this.emit('server_error', 'The free game server is still waking up. Please wait — this can take up to 60 seconds.');
+    if (!this.sendOpenSocket(message)) {
+      this.emit('server_error', 'The classroom server briefly disconnected. Reconnecting automatically…');
       this.connect();
       return false;
     }
-    this.socket.send(JSON.stringify(message));
     return true;
   }
 
   hostRoom(name: string): boolean {
     this.clearSession();
-    const request: FreshRoomRequest = {
+    this.pendingFreshRoomRequest = {
       type: 'host_room',
       name,
       requestId: this.createRequestId()
     };
-    this.pendingFreshRoomRequest = request;
-    return this.send(request);
+    if (!this.sendOpenSocket(this.pendingFreshRoomRequest)) this.connect();
+    return true;
   }
 
   joinRoom(name: string, roomCode: string): boolean {
     const normalisedCode = String(roomCode ?? '').replace(/\D/g, '').slice(0, 5);
     this.clearSession();
-    const request: FreshRoomRequest = {
+    this.pendingFreshRoomRequest = {
       type: 'join_room',
       name,
       roomCode: normalisedCode,
       requestId: this.createRequestId()
     };
-    this.pendingFreshRoomRequest = request;
-    return this.send(request);
+    if (!this.sendOpenSocket(this.pendingFreshRoomRequest)) this.connect();
+    return true;
+  }
+
+  cancelPendingRoomRequest(): void {
+    const requestId = this.pendingFreshRoomRequest?.requestId;
+    if (requestId) {
+      this.ignoredRequestIds.add(requestId);
+      // Keep this tiny and bounded; only the most recent classroom attempts need
+      // protection from a delayed response.
+      while (this.ignoredRequestIds.size > 8) {
+        const oldest = this.ignoredRequestIds.values().next().value as string | undefined;
+        if (!oldest) break;
+        this.ignoredRequestIds.delete(oldest);
+      }
+    }
+    this.pendingFreshRoomRequest = null;
   }
 
   clearSession(): void {

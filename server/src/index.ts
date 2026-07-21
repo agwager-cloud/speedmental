@@ -13,7 +13,7 @@ const roomRequestCache = new Map<string, { roomCode: string; playerId: string; e
 const operations = ['Addition', 'Subtraction', 'Multiplication', 'Division'];
 const BOT_COUNTS: TestBotCount[] = [0, 5, 10, 20];
 const HOST_RECONNECT_GRACE_MS = 20_000;
-const ROOM_REQUEST_CACHE_MS = 2 * 60_000;
+const ROOM_REQUEST_CACHE_MS = 3 * 60_000;
 const BOT_NAMES = [
   'Bot Bolt', 'Bot Nova', 'Bot Dash', 'Bot Pixel', 'Bot Comet',
   'Bot Turbo', 'Bot Flash', 'Bot Rocket', 'Bot Zoom', 'Bot Spark',
@@ -28,9 +28,39 @@ const BOT_PROFILES = [
   { minDelay: 4200, maxDelay: 6200, accuracy: 0.86 }
 ];
 
-const httpServer = createServer((_req, res) => {
-  res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-  res.end(JSON.stringify({ ok: true, game: 'Speed Mental', rooms: rooms.size, now: Date.now() }));
+const httpServer = createServer((req, res) => {
+  const headers = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Cache-Control': 'no-store'
+  };
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, headers);
+    return res.end();
+  }
+
+  const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { ...headers, 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'Method not allowed' }));
+  }
+
+  if (pathname !== '/' && pathname !== '/api/status' && pathname !== '/health') {
+    res.writeHead(404, { ...headers, 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+  }
+
+  res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
+  if (req.method === 'HEAD') return res.end();
+  return res.end(JSON.stringify({
+    ok: true,
+    game: 'Speed Mental',
+    status: 'ready',
+    rooms: rooms.size,
+    now: Date.now()
+  }));
 });
 const wss = new WebSocketServer({ server: httpServer });
 const socketAlive = new Map<WebSocket, boolean>();
